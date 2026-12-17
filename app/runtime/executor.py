@@ -133,7 +133,8 @@ class DefaultTaskExecutor(TaskExecutor):
                 on_timeout=_on_timeout,
             )
         except asyncio.TimeoutError:
-            task.transition_to(TaskStatus.TIMEOUT)
+            if task.can_transition_to(TaskStatus.TIMEOUT):
+                task.transition_to(TaskStatus.TIMEOUT)
             task.error = f"Timeout after {task.timeout}s"
         except Exception as exc:
             task.transition_to(TaskStatus.FAILED)

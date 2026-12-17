@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Literal, Dict, Any
 from datetime import datetime
 
@@ -13,8 +13,7 @@ class MetricValue(BaseModel):
     yoy: Optional[float] = Field(None, ge=-1.0, le=10.0, description="同比增长率，小数形式")
     yoy_change: Optional[float] = Field(None, description="同比变化量（用于利润率等）")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class StockBasicInfo(BaseModel):
@@ -38,8 +37,7 @@ class FinancialMetrics(BaseModel):
     growth_summary: Optional[str] = Field(None, description="增长趋势总结")
     risk_flags: List[str] = Field(default_factory=list, description="风险标记")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -70,8 +68,7 @@ class QuantSignal(BaseModel):
     top_3: Optional[List[StockBasicInfo]] = Field(None, description="Top3股票")
     wanhua_return: Optional[float] = Field(None, description="万华化学预测收益")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -89,8 +86,7 @@ class TargetMetrics(BaseModel):
     industry_strength: Optional[float] = Field(None)
     data_timestamp: Optional[datetime] = Field(None, description="数据时间戳")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class DetailedMetrics(BaseModel):
@@ -102,8 +98,7 @@ class DetailedMetrics(BaseModel):
     industry_rank: Optional[float] = Field(None)
     volume_z: Optional[float] = Field(None)
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class ComparisonDetail(BaseModel):
@@ -117,8 +112,7 @@ class ComparisonDetail(BaseModel):
     conclusion: Optional[str] = Field(None, description="对比结论")
     detailed_metrics: Optional[DetailedMetrics] = Field(None, description="详细数值")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class IndustryComparisonOutput(BaseModel):
@@ -130,8 +124,7 @@ class IndustryComparisonOutput(BaseModel):
     comparison: ComparisonDetail = Field(default_factory=ComparisonDetail, description="对比分析结果")
     data_source: Optional[str] = Field(None, description="数据来源说明")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -146,8 +139,7 @@ class FinancialAnalysisOutput(BaseModel):
     data_warning: Optional[str] = Field(None, description="数据时效性警告")
     source_count: int = Field(0, ge=0, description="RAG检索文档数")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -161,8 +153,7 @@ class StructuredQueryOutput(BaseModel):
     explanation: Optional[str] = Field(None, description="查询逻辑解释")
     request_id: Optional[str] = Field(None, description="请求 ID")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -176,8 +167,7 @@ class FusionInput(BaseModel):
     industry: IndustryComparisonOutput = Field(..., description="行业对标数据")
     data_timestamp: Optional[datetime] = Field(None, description="数据产生时间（财报发布日期或量化计算日期）")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 # ======================
@@ -194,5 +184,4 @@ class FusionOutput(BaseModel):
     risk_factors: List[str] = Field(default_factory=list, description="具体风险因素")
     missing_data_flags: List[str] = Field(default_factory=list, description="缺失数据标记")
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")

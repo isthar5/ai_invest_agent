@@ -6,17 +6,14 @@ from app.retrieval.embedder import embed
 from app.config.settings import settings
 from typing import List, Tuple, Dict, Any
 
-QDRANT_TIMEOUT = 60
-QDRANT_PAYLOAD_FIELDS = ["text", "source", "publish_date", "report_type", "company", "chunk_idx"]
+QDRANT_TIMEOUT = settings.QDRANT_TIMEOUT
+QDRANT_PAYLOAD_FIELDS = [
+    "text", "source", "publish_date", "report_type", "company", "chunk_idx",
+    "year", "section", "ticker", "page_num", "doc_id", "type", "metric",
+]
 _qdrant_sem = asyncio.Semaphore(1)
 
-client = QdrantClient(
-    host=settings.QDRANT_HOST,
-    port=settings.QDRANT_PORT,
-    grpc_port=6334,
-    prefer_grpc=True,
-    timeout=QDRANT_TIMEOUT,
-)
+client = QdrantClient(**settings.qdrant_options())
 
 COLLECTION_NAME = settings.COLLECTION_NAME
 
@@ -109,6 +106,10 @@ def hybrid_fusion(dense_hits, sparse_hits, method="rrf", weights=(0.5, 0.5), k=6
 
 async def hybrid_search(query, limit=20, method="rrf", weights=None, query_filter=None):
     dense_vec, sparse_vec = await embed(query)
+    if dense_vec is None or sparse_vec is None:
+        raise RuntimeError("Required embedding unavailable")
+    if len(dense_vec) != settings.DENSE_VECTOR_SIZE:
+        raise ValueError("Embedding dimension mismatch")
 
     async with _qdrant_sem:
         dense_resp = await asyncio.to_thread(

@@ -15,41 +15,33 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import create_engine
+from .config import get_engine
 
 logger = logging.getLogger("text2sql")
 logging.basicConfig(level=logging.INFO)
 
 # ── 配置 ──────────────────────────────────────────
 import os
-DATABASE_URL = os.getenv("TEXT2SQL_DB_URL", "sqlite:///./data/chemical_stocks.db")
+
 LLM_API_KEY = os.getenv("DEEPSEEK_API_KEY", "sk-xxx")
 LLM_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
 LLM_MODEL = os.getenv("TEXT2SQL_MODEL", "deepseek-chat")
 MAX_RETRIES = 2
 
-engine = create_engine(DATABASE_URL, pool_size=5, max_overflow=10)
+engine = get_engine()
 
 # ── Workflow Framework (M1) ───────────────────────
 from app.workflow import get_registry, TaskBuilder, ExecutionPlan      # noqa: E402
 from app.runtime import ExecutionRuntime, Task                          # noqa: E402
 
-# 尝试导入 sqlglot-based guard（可选依赖）
-try:
-    from .sql_guard import SQLGuard, build_guard_from_schema
-    _HAS_SQLGLOT = True
-except ImportError:
-    _HAS_SQLGLOT = False
+from .sql_guard import SecurityError, build_guard_from_schema
+from importlib.util import find_spec
+
+_HAS_SQLGLOT = find_spec("sqlglot") is not None
 
 # ── 初始化模块 ─────────────────────────────────────
 from .hybrid_linker import HybridSchemaLinker                            # noqa: E402
 linker = HybridSchemaLinker()
-
-if _HAS_SQLGLOT:
-    sql_guard = build_guard_from_schema()
-else:
-    sql_guard = None
-    logger.warning("sqlglot 未安装，SQL Guard 降级为字符串检查模式")
 
 # Runtime 单例
 _runtime: Optional[ExecutionRuntime] = None
@@ -115,9 +107,8 @@ async def text2sql_pipeline(
     runtime = _get_runtime()
 
     # ── Task 1: Schema Linking ───────────────────────
-    t1 = await _run_task(plan, runtime, "schema_link")
-    linked = t1
-    linked_tables = [t["name"] for t in linked.get("tables", [])]
+    linked = await linker.link(question, allowed_tables=allowed_tables)
+    linked_tables = [t["name"] for t in linked.get("tables", []) if t["name"] in allowed_tables]
 
     if not linked_tables:
         return {"sql": "", "result": None, "error": "未找到匹配的数据表", "retries": 0}
@@ -182,10 +173,10 @@ async def _run_task(
     task.task_id = f"{task_id}_{next(_seq)}"
 
     handle = await runtime.submit(task)
-    await handle.wait()
-    if not handle.status().is_success:
-        raise RuntimeError(f"Task '{task_id}' failed: {handle.exception() or handle.result()}")
-    return handle.result()
+    completed = await handle.wait()
+    if not completed.is_success:
+        raise RuntimeError(f"Task '{task_id}' failed")
+    return completed.result
 
 
 def _find_task(plan: ExecutionPlan, task_id: str) -> Task:
@@ -199,16 +190,17 @@ def _find_task(plan: ExecutionPlan, task_id: str) -> Task:
 #  公用函数（Executor 通过 lazy import 引用）
 # ═══════════════════════════════════════════════════
 
-from .sql_guard import SecurityError  # noqa: E402
 
 
 def _validate_sql(sql: str, linked_tables: List[str]) -> str:
     """SQL 安全校验。GuardExecutor 通过 lazy import 调用。"""
-    if _HAS_SQLGLOT and sql_guard:
-        sql_guard.allowed_tables = set(linked_tables)
-        return sql_guard.validate(sql)
-    else:
-        return _legacy_validate(sql, linked_tables)
+    if not _HAS_SQLGLOT:
+        raise SecurityError("SQL 解析器不可用")
+    guard = build_guard_from_schema()
+    guard.allowed_tables.intersection_update(linked_tables)
+    if not guard.allowed_tables:
+        raise SecurityError("无可用数据表")
+    return guard.validate(sql)
 
 
 def _legacy_validate(sql: str, allowed_tables: List[str]) -> str:
@@ -232,32 +224,35 @@ def safe_execute(
     timeout_ms: int = 5000,
 ) -> List[Dict]:
     """安全执行 SQL。SQLExecutor 通过 lazy import 调用。"""
-    import re
     from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
 
-    sql_lower = sql.lower()
-    from_tables = re.findall(r"from\s+(\w+)", sql_lower)
-    join_tables = re.findall(r"join\s+(\w+)", sql_lower)
-    for t in set(from_tables + join_tables):
-        if t not in allowed_tables:
-            raise HTTPException(status_code=403, detail=f"无权访问表: {t}")
-
-    if "limit" not in sql_lower:
-        sql += f" LIMIT {max_rows}"
+    try:
+        sql = _validate_sql(sql, allowed_tables)
+    except SecurityError as exc:
+        raise HTTPException(status_code=403, detail="SQL 校验未通过") from exc
+    if not 1 <= max_rows <= 1000 or timeout_ms <= 0:
+        raise ValueError("无效的查询限制")
 
     try:
         with engine.connect() as conn:
-            # SQLite 不支持 statement_timeout，使用超时上下文代替
-            if DATABASE_URL.startswith("postgresql"):
-                try:
-                    conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
-                except Exception:
-                    pass
-            result = conn.execute(text(sql))
-            return [dict(row) for row in result.fetchall()]
-    except SQLAlchemyError as e:
-        raise HTTPException(status_code=400, detail=f"SQL 执行错误: {str(e)}")
+            if conn.dialect.name == "postgresql":
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+            elif conn.dialect.name == "sqlite":
+                raw = conn.connection.driver_connection
+                deadline = time.monotonic() + timeout_ms / 1000
+                raw.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            else:
+                raise HTTPException(status_code=503, detail="未配置只读数据库")
+            try:
+                with conn.execute(text(sql)) as result:
+                    return [dict(row) for row in result.mappings().fetchmany(max_rows)]
+            finally:
+                if conn.dialect.name == "sqlite":
+                    raw.set_progress_handler(None, 0)
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=400, detail="数据库查询失败") from exc
 
 
 # ═══════════════════════════════════════════════════

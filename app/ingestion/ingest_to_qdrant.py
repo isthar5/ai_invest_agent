@@ -3,6 +3,7 @@ import os
 import sys
 import asyncio
 import hashlib
+import json
 from typing import List, Dict, Any
 
 # 添加项目根目录到路径
@@ -20,8 +21,6 @@ logger = logging.getLogger(__name__)
 
 # ==================== 配置 ====================
 COLLECTION_NAME = settings.COLLECTION_NAME
-QDRANT_HOST = settings.QDRANT_HOST
-QDRANT_PORT = settings.QDRANT_PORT
 MARKDOWN_DIR = str(settings.MARKDOWN_DIR)
 BATCH_SIZE = 50  # 批量入库大小
 
@@ -30,7 +29,7 @@ class QdrantIngestor:
     """Qdrant 入库器"""
     
     def __init__(self):
-        self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+        self.client = QdrantClient(**settings.qdrant_options())
         self.loader = MarkdownLoader()
         self.collection_name = COLLECTION_NAME
     
@@ -45,7 +44,7 @@ class QdrantIngestor:
             collection_name=self.collection_name,
             vectors_config={
                 "dense_vector": qmodels.VectorParams(
-                    size=512,  # bge-small-zh-v1.5 的维度
+                    size=settings.DENSE_VECTOR_SIZE,
                     distance=qmodels.Distance.COSINE
                 )
             },

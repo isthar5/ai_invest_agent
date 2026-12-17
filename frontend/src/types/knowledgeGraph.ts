@@ -21,7 +21,7 @@ export interface GraphNodeData extends Record<string, unknown> {
 }
 
 /** A node in the knowledge graph */
-export type KnowledgeGraphNode = Node<GraphNodeData, GraphNodeType>;
+export type KnowledgeGraphNode = Node<GraphNodeData, "custom">;
 
 /** An edge in the knowledge graph */
 export type KnowledgeGraphEdge = Edge<{ label: string; edgeType: string }>;

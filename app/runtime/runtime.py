@@ -107,7 +107,9 @@ class ExecutionRuntime:
         from .hooks import default_hooks
 
         event_bus = EventBus()
+        from app.agent.registry import SkillRegistry
         executor = DefaultTaskExecutor(
+            skill_registry=SkillRegistry,
             hooks=default_hooks(),
             event_bus=event_bus,
         )

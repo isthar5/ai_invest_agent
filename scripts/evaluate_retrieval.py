@@ -7,15 +7,13 @@ KS = [1, 3, 5, 10]
 
 
 def compute_recall_at_k(results, relevant_docs, k):
-    """
-    Recall@K：TopK中是否包含正确答案
-    """
-    top_k_ids = [doc_id for doc_id, _ in results[:k]]
+    gold = set(map(str, relevant_docs))
+    found = {str(i) for i, _ in results[:k]}
+    return len(found & gold) / len(gold) if gold else 0.0
 
-    for rel in relevant_docs:
-        if rel in top_k_ids:
-            return 1
-    return 0
+
+def compute_hit_at_k(results, relevant_docs, k):
+    return int(compute_recall_at_k(results, relevant_docs, k) > 0)
 
 
 def compute_mrr(results, relevant_docs):
@@ -23,7 +21,7 @@ def compute_mrr(results, relevant_docs):
     MRR：第一个正确答案的位置
     """
     for rank, (doc_id, _) in enumerate(results, start=1):
-        if doc_id in relevant_docs:
+        if str(doc_id) in set(map(str, relevant_docs)):
             return 1.0 / rank
     return 0.0
 
@@ -32,6 +30,7 @@ async def evaluate():
     with open("eval_data.json", "r", encoding="utf-8") as f:
         dataset = json.load(f)
 
+    hits = dict.fromkeys(KS, 0)
     total_recall = {k: 0 for k in KS}
     total_recall_rerank = {k: 0 for k in KS}
     total_mrr = 0.0
@@ -47,6 +46,7 @@ async def evaluate():
         reranked = reranker.rerank(query, results[:20])
 
         for k in KS:
+            hits[k] += compute_hit_at_k(results, relevant_docs, k)
             total_recall[k] += compute_recall_at_k(results, relevant_docs, k)
             total_recall_rerank[k] += compute_recall_at_k(reranked, relevant_docs, k)
 
@@ -75,6 +75,7 @@ async def evaluate():
     with open("eval_results.json", "w", encoding="utf-8") as f:
         json.dump(
             {
+                "hit_rate": {k: hits[k]/total_queries for k in KS},
                 "recall": avg_recall,
                 "recall_rerank": avg_recall_rerank,
                 "mrr": avg_mrr,

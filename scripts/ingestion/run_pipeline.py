@@ -1,5 +1,6 @@
 import os
 import json
+from app.config.settings import settings
 
 from scripts.ingestion.pdf_to_text import batch_process
 from scripts.ingestion.cleaner import clean_text
@@ -10,7 +11,7 @@ from scripts.ingestion.structured_chunker import structured_chunk, structured_ch
 
 
 def run():
-    input_dir = os.getenv("INGEST_PDF_DIR", "./data/pdf")
+    input_dir = os.getenv("INGEST_PDF_DIR", str(settings.PDF_DIR))
     text_dir = os.getenv("INGEST_TEXT_DIR", "./data/text")
     recreate = os.getenv("INGEST_RECREATE_COLLECTION", "0") == "1"
     chunk_size = int(os.getenv("INGEST_CHUNK_SIZE", "400"))
@@ -23,6 +24,8 @@ def run():
 
     client = get_client()
     collection_name = get_collection_name()
+    if collection_name == "finance_reports":
+        raise ValueError("Set COLLECTION_NAME to a separate PDF collection")
 
     if os.path.isdir(input_dir):
         batch_process(input_dir, text_dir)

@@ -1,0 +1,4 @@
+# Additional dependencies for retrieval and optional reranking
+fastembed>=0.9,<1
+PyMuPDF>=1.24,<3
+sentence-transformers>=3,<6

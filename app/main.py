@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.chat import router as chat_router
 from app.api.upload_signal import router as upload_router
 from app.api.workflow import router as workflow_router
-from dotenv import load_dotenv
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 import uuid
 from fastapi import WebSocket
@@ -19,9 +18,6 @@ from app.observability.logger import setup_logging, get_logger
 from app.observability.context import init_request_context
 from app.observability.metrics import metrics_middleware
 from app.middleware.rate_limiter import rate_limit_middleware
-
-# 加载环境变量
-load_dotenv()
 
 # 初始化统一 JSON Logger（幂等，全局生效）
 setup_logging()
@@ -86,7 +82,15 @@ async def health_check():
 
 @app.get("/ready")
 async def readiness_check():
-    return {"status": "ready"}
+    from fastapi.responses import JSONResponse
+    from app.readiness import check_dependencies
+
+    checks = await check_dependencies()
+    ready = all(checks.values())
+    return JSONResponse(
+        {"status": "ready" if ready else "not_ready", "checks": checks},
+        status_code=200 if ready else 503,
+    )
 
 
 # ==================== 注册业务路由 ====================

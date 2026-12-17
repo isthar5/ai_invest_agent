@@ -1,32 +1,35 @@
 import os
 import re
 import time
-import hashlib
+import uuid
 from typing import Iterable
 
 from qdrant_client import QdrantClient, models
-from fastembed import TextEmbedding, SparseTextEmbedding
+from app.retrieval.embedder import _load_dense_model, _load_sparse_model, sparse_text
 from app.retrieval.dedup import deduplicate_indices
 from app.config.stock_pool import CHEMICAL_STOCK_POOL
 
 
+from app.config.settings import settings
+
+
 def get_client() -> QdrantClient:
-    host = os.getenv("QDRANT_HOST", "127.0.0.1")
-    port = int(os.getenv("QDRANT_PORT", "6333"))
-    return QdrantClient(host=host, port=port)
+    return QdrantClient(**settings.qdrant_options())
 
 
 def get_collection_name() -> str:
-    return os.getenv("COLLECTION_NAME", "invest_data")
+    return settings.COLLECTION_NAME
 
 
 def create_collection(client: QdrantClient, collection_name: str, recreate: bool = False) -> None:
     vectors_config = {
-        "dense_vector": models.VectorParams(size=384, distance=models.Distance.COSINE),
+        "dense_vector": models.VectorParams(size=settings.DENSE_VECTOR_SIZE, distance=models.Distance.COSINE),
     }
     sparse_vectors_config = {
         "bm25": models.SparseVectorParams(index=models.SparseIndexParams()),
     }
+    if recreate and collection_name == "finance_reports":
+        raise ValueError("Refusing to recreate the original collection")
     if recreate:
         client.recreate_collection(
             collection_name=collection_name,
@@ -56,6 +59,9 @@ def parse_year(source: str) -> int | None:
 def parse_company(source: str, title: str, sample_text: str) -> tuple[str | None, str | None]:
     combined = f"{source}\n{title}\n{sample_text}"
     for code, info in CHEMICAL_STOCK_POOL.items():
+        if source.startswith(code):
+            return info["name"], code + (".SH" if code.startswith("6") else ".SZ")
+    for code, info in CHEMICAL_STOCK_POOL.items():
         name = info.get("name")
         if not name:
             continue
@@ -66,13 +72,12 @@ def parse_company(source: str, title: str, sample_text: str) -> tuple[str | None
 
 
 def make_point_id(source: str, chunk_index: int, text: str) -> str:
-    h = hashlib.sha1()
-    h.update(source.encode("utf-8", errors="ignore"))
-    h.update(b"\n")
-    h.update(str(chunk_index).encode("utf-8"))
-    h.update(b"\n")
-    h.update(text.encode("utf-8", errors="ignore"))
-    return h.hexdigest()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source}:{chunk_index}:{text}"))
+
+
+def make_key_point_id(source: str, key: str) -> str:
+    """Identity from content, so importing the same fact twice cannot duplicate it."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"cheminvest:{source}:{key}"))
 
 
 def iter_batches(items: list, batch_size: int) -> Iterable[list]:
@@ -94,11 +99,17 @@ def store_chunks(
     timestamp: str | None = None,
     batch_size: int = 64,
     skip_existing: bool = True,
+    offset: int = 0,
+    keys: list | None = None,
+    extra: dict | None = None,
 ) -> int:
-    dense_model = TextEmbedding("BAAI/bge-small-zh-v1.5")
-    sparse_model = SparseTextEmbedding("Qdrant/bm25")
+    """Upsert chunks. keys gives each chunk a content identity; extra is added to every payload."""
+    dense_model = _load_dense_model()
+    sparse_model = _load_sparse_model()
     dedup = os.getenv("INGEST_DEDUP", "1") == "1"
-    dedup_threshold = float(os.getenv("INGEST_DEDUP_THRESHOLD", "0.92"))
+    if keys is not None and len(keys) != len(chunks):
+        raise ValueError("keys must match chunks")
+
 
     if doc_id is None:
         doc_id = os.path.splitext(os.path.basename(source))[0]
@@ -132,17 +143,27 @@ def store_chunks(
     company, ticker = parse_company(source, title, sample_text)
 
     stored = 0
-    dense_embeddings = list(dense_model.embed(texts))
-    sparse_embeddings = list(sparse_model.embed(texts))
-
-    if dedup and texts:
-        idx = deduplicate_indices([e.tolist() for e in dense_embeddings], threshold=dedup_threshold)
+    if dedup:
+        idx = list(deduplicate_indices(texts, [m.get("page_num") for m in metas]))
         texts = [texts[i] for i in idx]
         metas = [metas[i] for i in idx]
-        dense_embeddings = [dense_embeddings[i] for i in idx]
-        sparse_embeddings = [sparse_embeddings[i] for i in idx]
+        if keys is not None:
+            keys = [keys[i] for i in idx]
+    if not texts:
+        return 0
+    # With keys, the identity of a fact or passage does not depend on its position.
+    point_ids, keep, unique = [], [], set()
+    for i, text in enumerate(texts):
+        pid = (
+            make_point_id(source, offset + i, text)
+            if keys is None
+            else make_key_point_id(source, keys[i])
+        )
+        if pid not in unique:
+            unique.add(pid)
+            point_ids.append(pid)
+            keep.append(i)
 
-    point_ids = [make_point_id(source, i, text) for i, text in enumerate(texts)]
     existing_ids = set()
     if skip_existing and point_ids:
         for batch in iter_batches(point_ids, 256):
@@ -154,13 +175,19 @@ def store_chunks(
                 existing_ids = set()
                 break
 
+    todo = [n for n, pid in enumerate(point_ids) if pid not in existing_ids]
+    if not todo:
+        return 0
+    dense_embeddings = list(dense_model.embed([texts[keep[n]] for n in todo], batch_size=16))
+    sparse_embeddings = list(sparse_model.embed([sparse_text(texts[keep[n]]) for n in todo]))
+
     points: list[models.PointStruct] = []
-    for i, text in enumerate(texts):
-        pid = point_ids[i]
-        if skip_existing and pid in existing_ids:
-            continue
-        dense_vec = dense_embeddings[i].tolist()
-        sparse_obj = sparse_embeddings[i].as_object()
+    for k, n in enumerate(todo):
+        i = keep[n]
+        pid = point_ids[n]
+        text = texts[i]
+        dense_vec = dense_embeddings[k].tolist()
+        sparse_obj = sparse_embeddings[k].as_object()
         sparse_vec = models.SparseVector(
             indices=sparse_obj["indices"].tolist(),
             values=sparse_obj["values"].tolist(),
@@ -168,6 +195,8 @@ def store_chunks(
 
         payload = {
             "doc_id": doc_id,
+            "section": metas[i].get("section", ""),
+            "chunk_idx": offset + i,
             "text": text,
             "title": title,
             "source": source,
@@ -181,6 +210,9 @@ def store_chunks(
             payload["company"] = company
         if ticker is not None:
             payload["ticker"] = ticker
+        for field in ("table_index", "row_index", "metric", "facts", "pdf_file"):
+            if field in metas[i]:
+                payload[field] = metas[i][field]
         page_num = metas[i].get("page_num")
         page_range = metas[i].get("page_range")
         if page_num is not None:
@@ -196,6 +228,8 @@ def store_chunks(
             "year": payload.get("year"),
             "type": payload.get("type"),
         }
+        if extra:
+            payload.update({k: v for k, v in extra.items() if v is not None})
 
         points.append(
             models.PointStruct(

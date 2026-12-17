@@ -37,6 +37,8 @@ interface SSEEvent {
   finished_at?: number;
   error?: string;
   workflow_id?: string;
+  answer?: string;
+  outputs?: unknown;
 }
 
 export function useWorkflowStream() {
@@ -66,17 +68,17 @@ export function useWorkflowStream() {
       });
 
       if (!res.ok || !res.body) {
-        console.warn("[Workflow SSE] request failed:", res.status);
-        setIsRunning(false);
-        return;
+        throw new Error("HTTP " + res.status);
       }
 
+      let terminal = false;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
 
       while (true) {
         const { done, value } = await reader.read();
+        if (controller.signal.aborted) return;
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
@@ -87,18 +89,22 @@ export function useWorkflowStream() {
           if (!line.startsWith("data: ")) continue;
           try {
             const event: SSEEvent = JSON.parse(line.slice(6));
+            if (terminal) continue;
+            terminal = event.type === "workflow_complete" || event.type === "workflow_failed";
             handleEvent(event, setNodes, setAnswer);
           } catch {
             // skip malformed lines
           }
         }
       }
-    } catch (err: any) {
-      if (err.name !== "AbortError") {
-        console.warn("[Workflow SSE] connection error:", err.message);
+      if (!terminal) throw new Error("missing terminal event");
+    } catch {
+      if (!controller.signal.aborted) {
+        setAnswer("工作流连接中断，请检查服务状态。");
+        setNodes(prev => prev.map(n => n.status === "running" ? { ...n, status: "failed" } : n));
       }
     } finally {
-      setIsRunning(false);
+      if (abortRef.current === controller) setIsRunning(false);
     }
   }, []);
 
@@ -154,11 +160,15 @@ function handleEvent(
       break;
     }
 
+    case "workflow_failed": {
+      setNodes(prev => prev.map(n => n.status === "running" ? { ...n, status: "failed" } : n));
+      setAnswer(event.error ?? "工作流执行失败");
+      break;
+    }
     case "workflow_complete": {
-      const ans = event.answer ?? event.outputs
-        ? JSON.stringify(event.outputs ?? event.answer, null, 2)
-        : `Workflow "${event.workflow_id}" completed.`;
-      setAnswer(ans);
+      setAnswer(event.answer ?? (event.outputs == null
+        ? "工作流未返回结果"
+        : JSON.stringify(event.outputs, null, 2)));
       break;
     }
   }

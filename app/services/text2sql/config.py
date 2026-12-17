@@ -1,11 +1,26 @@
 import os
 import redis.asyncio as aioredis
-from sqlalchemy import create_engine
+from pathlib import Path
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 # 数据库配置
-DATABASE_URL = os.getenv("TEXT2SQL_DB_URL", "sqlite:///./data/chemical_stocks.db")
+from app.config.settings import settings
+
+
+def readonly_url(url):
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite":
+        return url
+    if not parsed.database or parsed.database == ":memory:":
+        raise ValueError("金融库必须是已有文件")
+    path = Path(parsed.database).resolve()
+    return f"sqlite:///{path.as_uri()}?mode=ro&uri=true"
+
+
+DATABASE_URL = readonly_url(settings.TEXT2SQL_DB_URL)
 # 异步 URL: PostgreSQL 替换为 asyncpg, SQLite 替换为 aiosqlite
 if DATABASE_URL.startswith("postgresql://"):
     ASYNC_DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
@@ -15,7 +30,7 @@ else:
     ASYNC_DATABASE_URL = DATABASE_URL
 
 # Redis 配置
-REDIS_URL = os.getenv("TEXT2SQL_REDIS_URL", "redis://localhost:6379")
+REDIS_URL = settings.TEXT2SQL_REDIS_URL
 REDIS_MAX_CONNECTIONS = int(os.getenv("REDIS_MAX_CONNECTIONS", "50"))
 
 # 缓存配置
@@ -41,7 +56,6 @@ async def get_redis() -> aioredis.Redis:
             decode_responses=True,
             socket_timeout=5,
             socket_connect_timeout=5,
-            retry_on_timeout=True,
             health_check_interval=30
         )
     return _redis_pool
@@ -57,6 +71,10 @@ def get_engine():
             pool_pre_ping=True,
             echo=False
         )
+        if _engine.dialect.name == "sqlite":
+            @event.listens_for(_engine, "connect")
+            def query_only(conn, _):
+                conn.execute("PRAGMA query_only=ON")
     return _engine
 
 def get_async_engine():

@@ -2,8 +2,8 @@
 将 text2sql_data/output 下的 CSV 文件导入到 chemical_stocks.db（SQLite）
 
 用法：
-    cd E:\ai_invest_agent
-    python scripts/import_csv_to_text2sql.py
+    python -m scripts.import_csv_to_text2sql
+    配置 TEXT2SQL_CSV_DIR 和 TEXT2SQL_IMPORT_PATH，目标必须不存在。
 
 CSV → 数据库表映射（与 schema.json 一致）：
     financials.csv      → financials
@@ -16,12 +16,14 @@ CSV → 数据库表映射（与 schema.json 一致）：
 import csv
 import os
 import sqlite3
-import sys
+import tempfile
+from contextlib import closing
 from pathlib import Path
 
 # 配置
-CSV_DIR = Path(r"E:\text2sql_data\output")
-DB_PATH = Path(r"E:\ai_invest_agent\data\chemical_stocks.db")
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+CSV_DIR = Path(os.getenv("TEXT2SQL_CSV_DIR", DATA_DIR / "csv"))
+DB_PATH = Path(os.getenv("TEXT2SQL_IMPORT_PATH", DATA_DIR / "chemical_stocks.db"))
 
 # CSV 文件名 → 表名
 TABLE_MAP = {
@@ -69,19 +71,23 @@ def infer_column_type(col_name: str, table_name: str) -> str:
 
 
 def import_csv_to_sqlite():
-    if not CSV_DIR.exists():
-        print(f"[ERROR] CSV dir not found: {CSV_DIR}")
-        sys.exit(1)
-
-    # 确保目标目录存在
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-    # 如果已有旧数据库，先删除
+    if not CSV_DIR.is_dir():
+        raise FileNotFoundError(CSV_DIR)
     if DB_PATH.exists():
-        DB_PATH.unlink()
-        print(f"[CLEAN] 已删除旧数据库: {DB_PATH}")
+        raise FileExistsError(f"拒绝覆盖已有数据库，请指定新的 TEXT2SQL_IMPORT_PATH: {DB_PATH}")
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as temp:
+        staged = Path(temp) / "staged.db"
+        with closing(sqlite3.connect(staged)) as conn:
+            total_rows = _populate(conn)
+            if not total_rows or conn.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise ValueError("导入为空或完整性校验失败")
+        # 同一文件系统原子发布，目标被并发创建时也不会覆盖。
+        os.link(staged, DB_PATH)
+    print(f"[DONE] {total_rows} rows -> {DB_PATH}")
 
-    conn = sqlite3.connect(str(DB_PATH))
+
+def _populate(conn):
     cursor = conn.cursor()
 
     total_rows = 0
@@ -100,6 +106,8 @@ def import_csv_to_sqlite():
                 print(f"[SKIP] {csv_file} 为空")
                 continue
 
+            if any(not h.strip() or '"' in h for h in headers):
+                raise ValueError(f"无效列名: {csv_file}")
             # 构造 CREATE TABLE
             col_defs = []
             for col in headers:
@@ -111,7 +119,8 @@ def import_csv_to_sqlite():
 
             # 插入数据
             placeholders = ", ".join(["?" for _ in headers])
-            insert_sql = f'INSERT INTO "{table_name}" ({", ".join(f'"{h.strip()}"' for h in headers)}) VALUES ({placeholders})'
+            columns = ", ".join(f'"{h.strip()}"' for h in headers)
+            insert_sql = f'INSERT INTO "{table_name}" ({columns}) VALUES ({placeholders})'
 
             rows = []
             for row in reader:
@@ -149,10 +158,7 @@ def import_csv_to_sqlite():
             pass
 
     conn.commit()
-    conn.close()
-
-    print(f"\n[DONE] Import complete! Total {total_rows} rows -> {DB_PATH}")
-    print(f"   数据库大小: {DB_PATH.stat().st_size / 1024:.1f} KB")
+    return total_rows
 
 
 if __name__ == "__main__":

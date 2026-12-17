@@ -57,7 +57,7 @@ class SQLGuard:
         max_limit: int = 1000,
         require_limit: bool = True,
     ):
-        self.allowed_tables = allowed_tables or DEFAULT_TABLE_WHITELIST
+        self.allowed_tables = set(DEFAULT_TABLE_WHITELIST if allowed_tables is None else allowed_tables)
         self.allowed_columns = allowed_columns or {}
         self.max_limit = max_limit
         self.require_limit = require_limit
@@ -80,7 +80,7 @@ class SQLGuard:
         # ── 2. AST 级别检查 ──
         try:
             import sqlglot
-            tree = sqlglot.parse_one(sql)
+            tree, = sqlglot.parse(sql)
         except Exception as e:
             raise SecurityError(f"SQL 语法解析失败: {e}")
 
@@ -107,7 +107,7 @@ class SQLGuard:
         # 2d. 检查 LIMIT 子句
         if self.require_limit:
             limit_value = self._extract_limit(tree)
-            if limit_value is None:
+            if limit_value is None or limit_value < 1:
                 raise SecurityError("SQL 必须包含 LIMIT 子句")
             if limit_value > self.max_limit:
                 raise SecurityError(
@@ -155,13 +155,11 @@ class SQLGuard:
 
     def _extract_limit(self, tree) -> Optional[int]:
         """从 AST 中提取 LIMIT 值，没有则返回 None"""
-        for node in tree.walk():
-            if hasattr(node, "key") and node.key == "limit":
-                # LIMIT 的值在 expression 或 this 中
-                limit_node = getattr(node, "expression", None)
-                if limit_node is not None:
-                    return int(limit_node.name) if hasattr(limit_node, "name") else None
-        return None
+        limit = tree.args.get("limit")
+        value = limit.expression if limit is not None else None
+        if value is None or not value.is_int:
+            return None
+        return int(value.name)
 
     def _check_columns(self, columns: Set[str], tables: Set[str]):
         """检查列名是否在任意一张引用表的白名单中"""

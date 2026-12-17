@@ -2,7 +2,6 @@ import json
 import logging
 from typing import List, Tuple, Dict
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 from .config import get_redis, EMBEDDING_MODEL, VECTOR_SIMILARITY_THRESHOLD
 
@@ -16,6 +15,7 @@ def get_embedder_model():
     """获取向量模型单例"""
     global _embedder_model
     if _embedder_model is None:
+        from sentence_transformers import SentenceTransformer
         logger.info(f"Loading embedding model: {EMBEDDING_MODEL}")
         _embedder_model = SentenceTransformer(EMBEDDING_MODEL)
     return _embedder_model

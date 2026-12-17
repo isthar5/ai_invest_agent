@@ -3,18 +3,13 @@ import asyncio
 from openai import AsyncOpenAI
 from qdrant_client import QdrantClient
 import os
-from dotenv import load_dotenv
-
-load_dotenv()
+from app.config.settings import settings
 
 client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-qdrant = QdrantClient(
-    host=os.getenv("QDRANT_HOST"),
-    port=int(os.getenv("QDRANT_PORT"))
-)
+qdrant = QdrantClient(**settings.qdrant_options())
 
-COLLECTION_NAME = os.getenv("COLLECTION_NAME")
+COLLECTION_NAME = settings.COLLECTION_NAME
 
 
 PROMPT_TEMPLATE = """

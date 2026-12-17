@@ -98,6 +98,10 @@ def _classify_workflow(query: str) -> str:
     """
     text = (query or "").lower()
 
+    from app.retrieval.financial import eligible
+    if settings.ENABLE_FINANCIAL_FACTS and eligible(query):
+        return "rag"
+
     sql_keywords = ["sql", "数据库", "历年", "资产负债", "排名", "top", "营业收入", "利润排名"]
     financial_keywords = [
         "财务", "财报", "年报", "毛利率", "净利率",

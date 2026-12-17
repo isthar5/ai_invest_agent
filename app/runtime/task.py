@@ -13,7 +13,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .retry import RetryPolicy
+    from .timeout import TimeoutPolicy
 
 
 class TaskStatus(Enum):

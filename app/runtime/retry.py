@@ -9,6 +9,7 @@ SOLID：单一职责（仅负责重试决策），依赖注入（策略对象可
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Tuple, Type
@@ -48,7 +49,7 @@ class RetryPolicy:
 
     def backoff_delay(self, attempt: int) -> float:
         """计算第 N 次重试的退避延迟（指数退避）"""
-        delay = self.backoff_base * (self.backoff_multiplier ** attempt)
+        delay = self.backoff_base * (self.backoff_multiplier**attempt)
         return min(delay, self.max_backoff)
 
     async def execute(
@@ -77,11 +78,12 @@ class RetryPolicy:
 
                 delay = self.backoff_delay(attempt)
                 logger.warning(
-                    f"Retry {attempt + 1}/{self.max_retries} "
-                    f"after {delay:.1f}s: {exc}"
+                    f"Retry {attempt + 1}/{self.max_retries} after {delay:.1f}s: {exc}"
                 )
                 if on_retry:
-                    on_retry(attempt, exc)
+                    callback = on_retry(attempt, exc)
+                    if inspect.isawaitable(callback):
+                        await callback
                 await asyncio.sleep(delay)
 
         raise last_exception  # type: ignore[misc]

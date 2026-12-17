@@ -57,8 +57,10 @@ class PythonExecutionHandle(ExecutionHandle):
                 self._task.transition_to(TaskStatus.TIMEOUT)
             self._task.error = f"Timeout after {timeout}s"
         except asyncio.CancelledError:
+            self.cancel()
             if self._task.can_transition_to(TaskStatus.CANCELLED):
                 self._task.transition_to(TaskStatus.CANCELLED)
+            raise
         return self._task
 
     def cancel(self) -> bool:

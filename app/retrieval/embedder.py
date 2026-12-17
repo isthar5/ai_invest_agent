@@ -10,15 +10,25 @@ Embedding 模型模块 — 延迟加载 + 容错。
 """
 
 import asyncio
+import re
+import os
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+DENSE_MODEL_NAME = os.getenv("DENSE_MODEL", "BAAI/bge-small-zh-v1.5")
+SPARSE_MODEL_NAME = "Qdrant/bm25"
+
 # 延迟初始化
 _dense_model: Optional[Any] = None
 _sparse_model: Optional[Any] = None
-_embedding_dim: int = 384  # bge-small-zh-v1.5
+
+
+def sparse_text(text):
+    """Preserve legacy terms and add overlapping Chinese bigrams."""
+    words = re.findall(r"(?=([\u4e00-\u9fff]{2}))", text)
+    return " ".join([text, *words])
 
 
 def _load_dense_model():
@@ -27,7 +37,7 @@ def _load_dense_model():
     if _dense_model is None:
         try:
             from fastembed import TextEmbedding
-            _dense_model = TextEmbedding("BAAI/bge-small-zh-v1.5")
+            _dense_model = TextEmbedding(DENSE_MODEL_NAME, threads=2)
             logger.info("Dense embedding model loaded (bge-small-zh-v1.5)")
         except Exception as e:
             logger.error(f"Failed to load dense embedding model: {e}")
@@ -41,7 +51,7 @@ def _load_sparse_model():
     if _sparse_model is None:
         try:
             from fastembed import SparseTextEmbedding
-            _sparse_model = SparseTextEmbedding("Qdrant/bm25")
+            _sparse_model = SparseTextEmbedding(SPARSE_MODEL_NAME)
             logger.info("Sparse/BM25 model loaded")
         except Exception as e:
             logger.error(f"Failed to load sparse model: {e}")
@@ -102,7 +112,7 @@ async def embed(query: str) -> Tuple[Optional[List[float]], Optional[Dict[str, A
         try:
             sparse = await loop.run_in_executor(
                 None,
-                lambda: next(sparse_model_obj.query_embed(query)).as_object(),
+                lambda: next(sparse_model_obj.query_embed(sparse_text(query))).as_object(),
             )
         except Exception as e:
             logger.error(f"Sparse embedding error: {e}")

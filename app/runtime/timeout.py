@@ -9,6 +9,7 @@ SOLID：单一职责（仅负责超时控制），依赖注入。
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -64,5 +65,7 @@ class TimeoutPolicy:
         except asyncio.TimeoutError:
             logger.error(f"Task timed out after {effective}s")
             if on_timeout:
-                on_timeout()
+                callback = on_timeout()
+                if inspect.isawaitable(callback):
+                    await callback
             raise

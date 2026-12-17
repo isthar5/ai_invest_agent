@@ -68,14 +68,18 @@ async def _get_redis():
     if _redis_client is None:
         try:
             import redis.asyncio as aioredis
-            redis_url = os.getenv("MEMORY_REDIS_URL", "redis://localhost:6379")
+            from app.config.settings import settings
+            redis_url = settings.MEMORY_REDIS_URL
+            from redis.asyncio.retry import Retry
+            from redis.backoff import NoBackoff
             _redis_client = aioredis.from_url(
                 redis_url,
                 decode_responses=True,
-                socket_timeout=5,
-                socket_connect_timeout=5,
+                socket_timeout=1,
+                socket_connect_timeout=1,
+                retry=Retry(NoBackoff(), 0),
             )
-            logger.info(f"Rate limiter Redis connected: {redis_url}")
+            logger.info("Rate limiter Redis client initialized")
         except Exception as e:
             logger.warning(f"Rate limiter Redis unavailable, disabling: {e}")
             return None
@@ -86,6 +90,8 @@ async def _get_redis():
 
 async def rate_limit_middleware(request, call_next):
     """服务级 Token Bucket 限流中间件"""
+    if request.url.path in {"/health", "/ready"}:
+        return await call_next(request)
     now = int(time.time())
     svc = RATE_LIMIT["service"]
 

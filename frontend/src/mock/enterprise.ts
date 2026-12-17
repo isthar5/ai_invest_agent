@@ -1,4 +1,4 @@
-import type { EnterpriseProfileMock } from "@/types/profile";
+import type { EnterpriseProfileMock } from "@/types/enterprise";
 
 export const enterpriseProfiles: EnterpriseProfileMock[] = [
   {

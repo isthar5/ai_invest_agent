@@ -16,6 +16,7 @@ from app.agent.prompt_builder import PromptBuilder, build_report_prompt
 def synthesize_financial_report(
     skill_data: dict,
     memory_context: dict = None,
+    *, strict: bool = False,
 ) -> str:
     """
     生成投研分析报告（v2 增强版）。
@@ -72,6 +73,10 @@ def synthesize_financial_report(
         )
         return response.choices[0].message.content
     except AuthenticationError:
+        if strict:
+            raise
         return "报告生成失败：LLM 认证失败，请检查 API Key 配置。"
     except Exception as e:
+        if strict:
+            raise
         return f"报告生成失败: {e}"

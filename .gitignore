@@ -15,16 +15,14 @@ data_cache/
 *.zip
 *.pdf
 *.txt
+!requirements*.txt
 reports/
 qdrant_storage/
 hf_cache/
 
 # ============================
-# 测试文件（整个屏蔽）
+# 测试缓存与本地脚本
 # ============================
-tests/
-*_test.py
-test_*.py
 gotest.py
 convert_test.py
 .pytest_cache/
