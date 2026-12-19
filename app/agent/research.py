@@ -26,6 +26,7 @@ from app.retrieval.financial import companies as named_companies, requested_vers
 
 class Request(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    full_report: bool = False
     goal: str = Field(min_length=1, max_length=600)
     companies: list[str] = Field(min_length=1, max_length=4)
     years: list[int] = Field(min_length=1, max_length=4)
@@ -112,6 +113,19 @@ def initialize(session, req, collection):
     from .research_focus import route
 
     s.update(route(s))
+    if req.full_report:
+        from .research_focus import NEEDS
+        from .research_report import SECTIONS
+
+        if len(names) != 1 or len(years) != 1 or req.basis != "comparable":
+            raise ValueError("完整报告使用一家企业的单份可比年报")
+        s.update(
+            full_report=True,
+            chapters=list(SECTIONS),
+            route="research",
+            needs=list(NEEDS),
+            focus=list(dict.fromkeys(m for n in NEEDS.values() for m in n[4])),
+        )
     if s["route"] == "direct":
         enqueue(s, "facts", names[0], years[0])
         return s
@@ -162,6 +176,19 @@ class Research:
             from .research_focus import seed
 
             seed(s, enqueue)
+            if req.full_report:
+                from .research_report import SECTIONS
+
+                for topic, _ in SECTIONS.values():
+                    if topic:
+                        enqueue(
+                            s,
+                            "search",
+                            req.companies[0],
+                            req.years[0],
+                            topic,
+                            priority=90,
+                        )
         self.db.save(s, "created")
         return s
 
@@ -367,9 +394,45 @@ class Research:
             if missing or uncited:
                 conclusion["research_status"] = "incomplete"
 
+        if s.get("full_report") and not stop:
+            from .research_report import build, render_report
+
+            def read(key):
+                return self.db.read(s["session_id"], s["run_id"], key)
+
+            try:
+                data = build(s, read)
+            except ValueError as exc:
+                s["conclusion"]["report_gap"] = str(exc)
+            else:
+                s["conclusion"]["report_markdown"] = render_report(s, data, [])
+
     def consume(self, s, t, result):
         c, y, tool = t["company"], t["year"], t["tool"]
         cards = result.get("cards", [])
+        if s.get("full_report"):
+            shared = {}
+            for card in cards:
+                key = card["evidence_id"]
+                prev = shared.get(key)
+                if prev is None and key in s["index"]:
+                    prev = self.db.read(s["session_id"], s["run_id"], key)
+                if prev and prev != card:
+                    # Legacy chunk offsets and recovered chapter titles can label the same passage.
+                    if not (
+                        card["evidence_type"] == "passage"
+                        and any(
+                            str(c.get("section")).startswith("Markdown 字符 ")
+                            for c in (card, prev)
+                        )
+                        and dict(card, section=prev.get("section")) == prev
+                    ):
+                        raise ValueError("Evidence changed within run")
+                    card = prev
+                shared[key] = card
+            cards = list(shared.values())
+        if result.get("audit"):
+            s.setdefault("table_audit", {})[t["id"]] = result["audit"]
         for i, calc in enumerate(result.get("calculations", [])):
             if any(key not in s["index"] for key in calc["inputs"]):
                 raise ValueError("unknown calculation input")
@@ -500,7 +563,7 @@ class Research:
                         s, dict(tool="plan", round=len(s.get("decisions", [])) + 1)
                     )
                     added = queue(s, decision, enqueue)
-                    if not added:
+                    if not added and self.policy.auto_repair:
                         from .research_probes import reflect
 
                         added = reflect(s, decision, enqueue)
@@ -517,6 +580,18 @@ class Research:
                     continue
                 if update() <= 0:
                     reason = "time_budget"
+            if (
+                not reason
+                and not task
+                and self.model_decisions()
+                and self.policy.auto_repair
+                and s.get("decisions")
+            ):
+                from .research_probes import reflect
+
+                if reflect(s, s["decisions"][-1], enqueue):
+                    self.db.save(s, "follow_up")
+                    continue
             if reason or not task:
                 self.finish(s, reason)
                 update()
@@ -556,17 +631,29 @@ class Research:
                             "role",
                             "verification_status",
                             "adjustment_reason",
+                            "card_type",
+                            "scope",
+                            "section",
+                            "incomparable",
+                            "conflict",
                         )
                     }
                     if card["evidence_type"] == "passage":
-                        from .research_focus import NEEDS
+                        from .research_focus import NEEDS, detail_hits
                         import re
+
+                        s["index"][card["evidence_id"]]["details"] = detail_hits(
+                            s.get("needs", []), card.get("content") or ""
+                        )
 
                         s["index"][card["evidence_id"]]["matches"] = [
                             n
                             for n in s.get("needs", [])
                             if re.search(NEEDS[n][3], card.get("content") or "")
                         ]
+                from .research_focus import refresh_tables
+
+                refresh_tables(s)
                 task["status"] = "done"
             except asyncio.CancelledError:
                 s["leased_until"] = 0

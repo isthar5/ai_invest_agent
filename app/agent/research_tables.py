@@ -9,6 +9,8 @@ def reconcile(card, bank):
     text = card.get("content") or ""
     if not re.search(r"单位[：:]\s*元", text) or "母公司" in text:
         return None
+    if "分产品" in text and "营业收入合计" in text:
+        return product_revenue(card, bank)
     rows = {}
     for line in text.splitlines():
         label, *fields = [x.strip() for x in line.strip("|").split("|")]
@@ -73,3 +75,51 @@ def reconcile(card, bank):
     except (KeyError, InvalidOperation, ValueError, IndexError):
         return None
     return None
+
+
+def product_revenue(card, bank):
+    """Release only product amounts reconciled against both annual revenue cells."""
+    text = card["content"]
+    year = card["report_year"]
+    if not re.search(rf"{year}年.*{year - 1}年", text) or "占营业收入比重" not in text:
+        return None
+    values = {}
+    inside = False
+    for line in text.splitlines():
+        cols = [x.strip() for x in line.split("|")]
+        if cols[0] == "分产品":
+            inside = True
+            continue
+        if not inside or not cols[0]:
+            continue
+        if len(cols) > 1 and cols[0] == cols[1]:
+            break
+        if len(cols) < 5 or cols[0] in values:
+            return None
+        try:
+            values[cols[0]] = tuple(Decimal(cols[i].replace(",", "")) for i in (1, 3))
+        except InvalidOperation:
+            return None
+    if not values:
+        return None
+    for i, role in enumerate(("current", "prior")):
+        targets = {
+            Decimal(c["value"])
+            for c in bank.values()
+            if c.get("metric") == REV
+            and c.get("company") == card["company"]
+            and c.get("role") == role
+            and c.get("period") == f"{year - i}年"
+            and c.get("report_year") == year
+            and c.get("scope") == "合并"
+            and c.get("unit") == "元"
+            and not c.get("incomparable")
+        }
+        amounts = [x[i] for x in values.values()]
+        if not all(x.is_finite() for x in amounts) or targets != {sum(amounts)}:
+            return None
+    return dict(
+        status="reconciled",
+        content=f"分产品营业收入（元） | {year}年 | {year - 1}年\n"
+        + "\n".join(f"{name} | {a} | {b}" for name, (a, b) in values.items()),
+    )

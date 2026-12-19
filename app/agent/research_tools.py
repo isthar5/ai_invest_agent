@@ -1,6 +1,7 @@
 """Read-only tools; no arbitrary model-supplied filters, SQL or service addresses."""
 
 import asyncio
+import re
 from decimal import Decimal
 from qdrant_client import models
 
@@ -13,6 +14,52 @@ from app.retrieval.intent import parse_query_intent
 
 class InvalidEvidence(ValueError):
     pass
+
+
+def comparison_bridge(rows, company, year):
+    """Require two independent adjusted cells and their original disclosures."""
+    from .research_scan import OWNER
+
+    period = f"{year - 1}年"
+    ids = []
+    for metric in (REV, OWNER):
+
+        def cells(y, section, variant):
+            for r in rows.get(y, []):
+                d = r.payload
+                if (
+                    d.get("section") != section
+                    or d.get("company") != company
+                    or d.get("year") != y
+                    or not d.get("source")
+                ):
+                    continue
+                label = re.sub(r"^\d+[.、]", "", d["metric"]).split("(")[0]
+                if label != metric and not (
+                    metric == OWNER and label == "归属于母公司股东的净利润"
+                ):
+                    continue
+                for cell in d["facts"]:
+                    if cell["period"] == period and cell.get("variant") == variant:
+                        yield r, cell
+
+        try:
+            ((a, after),) = cells(year, "主要会计数据", "调整后")
+            ((b, before),) = cells(year, "主要会计数据", "调整前")
+            ((c, col),) = cells(year, "合并利润表", None)
+            ((d, old),) = cells(year - 1, "主要会计数据", None)
+        except ValueError:
+            return None
+        if (
+            a.id != b.id
+            or a.payload["source"] != c.payload["source"]
+            or not f._same_fact_value(before, old)
+            or not f._same_fact_value(after, col)
+            or f._same_fact_value(before, after)
+        ):
+            return None
+        ids.extend([str(r.id) for r in (a, c, d)])
+    return ids
 
 
 def verified(rows, company, year, basis, *, single=None):
@@ -30,6 +77,11 @@ def verified(rows, company, year, basis, *, single=None):
         return row
 
     rows = {y: [normalize(row) for row in group] for y, group in rows.items()}
+    bridge = (
+        comparison_bridge(rows, company, year)
+        if not single and basis == "comparable"
+        else None
+    )
     periods = (
         (("current", year),) if single else (("current", year), ("prior", year - 1))
     )
@@ -56,6 +108,7 @@ def verified(rows, company, year, basis, *, single=None):
             ):
                 raise InvalidEvidence(metric)
             blocked = False
+            linked = False
             if role == "prior" and basis == "original":
                 comparative = f.resolve([metric], period, query, when, rows[year])
                 if not comparative or not f._same_fact_value(comparative[1], fact):
@@ -101,6 +154,32 @@ def verified(rows, company, year, basis, *, single=None):
                                 ),
                             )
                         )
+                    if (
+                        not reconciled
+                        and bridge
+                        and data["section"] == "合并利润表"
+                        and not fact.get("variant")
+                        and old[0].payload["section"] == "合并利润表"
+                        and any(
+                            str(r.id) == bridge[1]
+                            and r.payload["source"] == data["source"]
+                            for r in rows[year]
+                        )
+                    ):
+                        linked = True
+                        reconciled = True
+                        resolutions.append(
+                            dict(
+                                metric=metric,
+                                period=fact["period"],
+                                sources=[str(row.id), str(old[0].id), *bridge],
+                                before=old[1],
+                                original=old[1],
+                                reports=[data["source"], old[0].payload["source"]],
+                                after=fact,
+                                method="双指标核对合并利润表比较栏",
+                            )
+                        )
                     if not reconciled:
                         conflicts.append(
                             dict(
@@ -129,7 +208,12 @@ def verified(rows, company, year, basis, *, single=None):
                     study_year=year,
                     scope="合并",
                     period=fact["period"],
-                    disclosure_version=fact.get("variant")
+                    **({"comparison_sources": bridge} if linked else {}),
+                    disclosure_version=(
+                        "比较栏（收入及归母净利润核对调整后口径）"
+                        if linked
+                        else fact.get("variant")
+                    )
                     or ("原始披露" if report == when else "比较栏"),
                     disclosed_at=data.get("publish_date"),
                     source=data["source"],
@@ -142,6 +226,158 @@ def verified(rows, company, year, basis, *, single=None):
                 )
             )
     return dict(cards=cards, gaps=gaps, conflicts=conflicts, resolutions=resolutions)
+
+
+def note_section(section):
+    if not section or "母公司" in section:
+        return False
+    return "附注" in section or bool(
+        re.search(
+            r"财务报告\s*>\s*(?:[（(][一二三四五六七八九十\d]+[）)]|\d+[、.．])\s*"
+            r"(?!合并|母公司|资产负债表$|利润表$|现金流量表$)[\u4e00-\u9fff]",
+            section,
+        )
+    )
+
+
+def report_text(p, t):
+    condition = models.Filter(
+        must=[
+            models.FieldCondition(key=k, match=models.MatchValue(value=v))
+            for k, v in (
+                ("company", t["company"]),
+                ("year", t["year"]),
+                ("type", "text"),
+            )
+        ]
+    )
+    offset = None
+    rows = []
+    while True:
+        batch, offset = p.client.scroll(
+            p.COLLECTION_NAME,
+            scroll_filter=condition,
+            limit=256,
+            offset=offset,
+            with_payload=True,
+        )
+        rows.extend(batch)
+        if offset is None:
+            return rows
+
+
+def locate(p, t):
+    """Find table headers and continuation rows within one report before MMR."""
+    from app.retrieval.evidence import build_evidence_cards
+
+    topic = t["topic"]
+    terms = re.findall(r"[\u4e00-\u9fff]{2,}", topic)
+    grams = {w[i : i + 2] for w in terms for i in range(len(w) - 1)}
+    grams -= {"说明", "情况", "变动", "原因", "变化", "分析", "明细"}
+    if not grams or not hasattr(getattr(p, "client", None), "scroll"):
+        return []
+    condition = models.Filter(
+        must=[
+            models.FieldCondition(key=k, match=models.MatchValue(value=v))
+            for k, v in (
+                ("company", t["company"]),
+                ("year", t["year"]),
+                ("type", "text"),
+            )
+        ]
+    )
+    offset = None
+    ranked = []
+    chunks = {}
+    while True:
+        batch, offset = p.client.scroll(
+            p.COLLECTION_NAME,
+            scroll_filter=condition,
+            limit=256,
+            offset=offset,
+            with_payload=True,
+        )
+        for r in batch:
+            d = r.payload
+            text = d.get("text") or ""
+            section = d.get("section") or ""
+            title = section.split(">")[-1].strip()
+            if (
+                "母公司" in section
+                or "母公司" in text[:50]
+                or (d.get("metadata") or {}).get("scope") == "母公司"
+            ):
+                continue
+            if t["tool"] == "note" and not note_section(section):
+                continue
+            if isinstance(d.get("chunk_idx"), int):
+                chunks[(d.get("source"), section, d["chunk_idx"])] = r
+            headers = " ".join(line.split("|")[0] for line in text.splitlines())
+            dimension = re.search("分产品|按产品|产品构成|分行业|分地区", topic)
+            if dimension:
+                label = (
+                    dimension[0]
+                    .replace("按产品", "分产品")
+                    .replace("产品构成", "分产品")
+                )
+                if label not in text and label not in title:
+                    continue
+            score = 20 * int("合计" in text and "单位" in text) * bool(dimension) + sum(
+                3 * (g in title) + 2 * (g in headers) + (g in text) for g in grams
+            )
+            if score >= max(4, len(grams) // 2) and "|" in text:
+                ranked.append((-score, str(r.id), r))
+        if offset is None:
+            break
+    cards = []
+    for _, key, row in sorted(ranked)[:2]:
+        c = build_evidence_cards([], [row])[0].to_dict()
+        d = row.payload
+        if "分产品" in d["text"] and isinstance(d.get("chunk_idx"), int):
+            following = chunks.get((d.get("source"), d["section"], d["chunk_idx"] + 1))
+            if following:
+                text = following.payload["text"]
+                overlap = next(
+                    (
+                        n
+                        for n in range(min(len(text), len(d["text"])), 15, -1)
+                        if d["text"].endswith(text[:n])
+                    ),
+                    0,
+                )
+                if overlap:
+                    c = dict(
+                        c,
+                        content=d["text"] + text[overlap:],
+                        evidence_id=key + ":continued:" + str(following.id),
+                        continuation_page=following.payload.get("page_num"),
+                    )
+        if c["scope"] != "母公司":
+            cards.append(
+                dict(
+                    c,
+                    study_year=t["year"],
+                    point_id=key,
+                    evidence_type="passage",
+                    retrieval_score=None,
+                )
+            )
+    return cards
+
+
+def passage_pool(pool, note):
+    """Keep unknown sections for hydration, behind explicit note matches."""
+    preferred, unknown = [], []
+    for key, info in pool:
+        meta = info.get("metadata") or {}
+        section = meta.get("section") or ""
+        if info.get("exact") or "母公司" in section or meta.get("scope") == "母公司":
+            continue
+        if not note or note_section(section):
+            preferred.append((key, info))
+        elif not section:
+            unknown.append((key, info))
+    return preferred + unknown[: max(0, 5 - len(preferred))]
 
 
 def income_note(p, t, facts):
@@ -313,19 +549,68 @@ class FinanceTools:
             )
             for y in ((year,) if single else (year, year - 1))
         }
-        return verified(rows, company, year, s["basis"], single=single)
+        result = verified(rows, company, year, s["basis"], single=single)
+        from .research_notes import collect, INVENTORY, ADJUST, EXTRA, DUE
+
+        families = {
+            "现金流": [INVENTORY, ADJUST, EXTRA],
+            "偿债": [DUE],
+            "资产质量": [INVENTORY],
+            "盈利": [EXTRA],
+        }
+        kinds = list(
+            dict.fromkeys(k for n in s.get("needs", []) for k in families.get(n, []))
+        )
+        if kinds and not single and s["basis"] == "comparable":
+            text = await asyncio.to_thread(report_text, self.p, t)
+            cards, audit = collect(text, company, year, result["cards"], kinds)
+            result["cards"].extend(cards)
+            result["audit"] = audit
+        if (
+            not single
+            and result["resolutions"]
+            and len(s["companies"]) > 1
+            and hasattr(self.p, "restatement_source")
+        ):
+            from app.retrieval.evidence import build_evidence_cards
+
+            note = await asyncio.to_thread(
+                self.p.restatement_source, company, year, [str(year - 1)]
+            )
+            if note:
+                reason = build_evidence_cards([], [note])[0].to_dict()
+                if (
+                    reason.get("adjustment_reason")
+                    and reason.get("scope") != "母公司"
+                    and "母公司" not in (reason.get("section") or "")
+                    and reason.get("source") in {c["source"] for c in result["cards"]}
+                ):
+                    result["cards"].append(
+                        dict(reason, study_year=year, point_id=str(note.id))
+                    )
+        return result
 
     async def compare(self, s, t):
-        data = {
-            (c["metric"], c["role"]): c
-            for c in self.cards(s, t)
-            if not c.get("incomparable")
-        }
+        from .research_review import pair as comparable
+
+        cards = self.cards(s, t)
         results = []
+        gaps = []
         for metric in METRICS:
-            pair = [data.get((metric, r)) for r in ("current", "prior")]
-            if all(pair):
-                row = change(*pair, ("rate",), "同比")[0]
+            cells = [
+                c
+                for c in cards
+                if c["metric"] == metric and c.get("role") in ("current", "prior")
+            ]
+            if not cells:
+                continue
+            if not comparable(cells, metric) or any(
+                c.get("verification_status") != "exact" for c in cells
+            ):
+                gaps.append(metric + "缺少可比输入，无法计算")
+                continue
+            cells.sort(key=lambda c: c["role"])
+            for row in change(*cells, ("amount", "rate"), "同比"):
                 results.append(
                     dict(
                         metric=metric,
@@ -333,13 +618,14 @@ class FinanceTools:
                         value=row["value"],
                         unit=row["unit"],
                         missing=row["missing"],
-                        inputs=[x["evidence_id"] for x in pair],
+                        inputs=[x["evidence_id"] for x in cells],
+                        periods=[x["period"] for x in cells],
+                        versions=[x.get("disclosure_version") for x in cells],
                     )
                 )
-        return dict(
-            calculations=results,
-            gaps=[r["metric"] + r["missing"] for r in results if r["missing"]],
-        )
+                if row["missing"]:
+                    gaps.append(metric + row["missing"])
+        return dict(calculations=results, gaps=gaps)
 
     async def analyze(self, s, t):
         from .research_analysis import analyze
@@ -411,11 +697,15 @@ class FinanceTools:
             )
             + t["topic"]
         )
-        if note and "营业收入" in q:
+        if note and re.fullmatch(r"营业收入[及和与、]营业成本(?:情况)?", t["topic"]):
             return await asyncio.to_thread(income_note, p, t, self.cards(s, t))
+        breakdown = bool(re.search("分产品|按产品|产品构成|产销量", t["topic"]))
+        if breakdown:
+            note = False
+            q = q.replace("财务报表附注", "管理层讨论与分析")
         intent = parse_query_intent(q)
-        pool = await p.smart_retrieval(q, 12)
-        pool = [(k, v) for k, v in pool if not v.get("exact")]
+        pool = await p.smart_retrieval(q, 24 if note else 12)
+        pool = passage_pool(pool, note)
         ranked = await asyncio.to_thread(p.rerank_candidates, q, pool, intent)
         selected = (
             await p.diversify_candidates(q, ranked, pool, intent) if ranked else []
@@ -429,7 +719,7 @@ class FinanceTools:
         for c in evidence["semantic_evidence"]:
             if c["report_year"] != t["year"] or c["company"] != t["company"]:
                 raise InvalidEvidence("passage scope")
-            if note and "附注" not in (c["section"] or ""):
+            if note and not note_section(c["section"]):
                 continue
             if c["scope"] == "母公司" or "母公司" in (c["section"] or ""):
                 continue
@@ -442,6 +732,44 @@ class FinanceTools:
                     point_id=c["evidence_id"],
                 )
             )
+        if (
+            note
+            or breakdown
+            or re.search(
+                "构成|分类|明细|分产品|产销量|补充资料|毛利率|到期|准备", t["topic"]
+            )
+        ):
+            found = await asyncio.to_thread(
+                locate, p, dict(t, tool="search") if breakdown else t
+            )
+            ids = {x["evidence_id"] for x in found}
+            cards = found + [c for c in cards if c["evidence_id"] not in ids]
+        from .research_selection import enabled, chapter_hits
+
+        if (
+            not note
+            and enabled("CHAPTER_INDEX")
+            and hasattr(getattr(p, "client", None), "scroll")
+        ):
+            from app.retrieval.evidence import build_evidence_cards
+
+            rows = await asyncio.to_thread(report_text, p, t)
+            for row in chapter_hits(rows, t["topic"]):
+                if any(str(row.id) == c.get("point_id") for c in cards[:2]):
+                    continue
+                src = build_evidence_cards([], [row])[0].to_dict()
+                if src["scope"] != "母公司":
+                    cards.insert(
+                        2,
+                        dict(
+                            src,
+                            evidence_type="passage",
+                            study_year=t["year"],
+                            point_id=str(row.id),
+                            retrieval_score=None,
+                        ),
+                    )
+                    break
         if "追溯调整" in t["topic"] and hasattr(p, "restatement_source"):
             row = await asyncio.to_thread(
                 p.restatement_source, t["company"], t["year"], [str(t["year"] - 1)]

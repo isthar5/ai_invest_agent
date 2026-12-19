@@ -18,7 +18,16 @@ PLAN = """分解目标，合并相关异常，提出可证伪假设并找相反�
 只追查本次目标尚缺的关键证据或反证。不要重复查已满足事项。最多两个动作。topic不要企业、年号。无新增价值就stop=true。
 工具 search 检索管理层讨论、经营原因或追溯调整；note 查附注，如营业收入和营业成本。
 已自动完成财务筛查。冲突需查追溯调整，通用说明不能消除单项冲突。"""
-REPORT = """先直接回答用户问题，只列与目标相关的结论和可推翻主解释的证据。
+STRICT = """每条增加id、type(fact/calculation/accounting/operating/judgment/risk)、depends(前置结论ID列表)、counter(反证ID列表)、alternatives(替代解释列表)。归因引用变动额计算卡和管理层原文。calculation只引用一张C卡，结果由程序填写。
+"""
+REPORT = """原文披露可直接转述，无需估计贡献。推断说明依据、反例和局限。引用差额变动卡说明变化方向。计算结论用type=calculation并单独引用一张计算卡。
+使用计算卡中的公式及差额说明利润桥和现金调节，引用计算卡。
+不能把残差等同于经营原因。
+表格状态须区分未召回、解析失败、验证失败，只有原文明确说未披露才可逐字引用。
+verified_table仅表示各行金额及合计已同主表勾稽，空格不等于零。
+优先用表内项目和程序给出的差额解释会计变动，禁止从中推断经营原因。
+同行比较须比较目标指标的两期表现，若有追溯调整须引用原因并指明影响的企业和比较期。
+先直接回答用户问题，只列与目标相关的结论和可推翻主解释的证据。
 每条只说一件事。同比必须同时引用两期，不能混用净利润与归母。没有取到不代表未披露。
 收入结构使用收入附注，版本差异查reconciliation。归因须标为管理层解释或推断。
 不要添加无关的财务概览。
@@ -116,13 +125,32 @@ def validate(claims, lookup):
         if not isinstance(row, dict):
             continue
         kind = row.get("kind")
+        computed = False
+        if row.get("type") == "calculation":
+            keys = row.get("refs")
+            if isinstance(keys, list) and len(keys) == 1 and isinstance(keys[0], str):
+                card = lookup.get(keys[0], {})
+                if (
+                    card.get("formula")
+                    and card.get("inputs")
+                    and card.get("verification_status") == "exact"
+                    and card.get("value") is not None
+                ):
+                    computed = True
+                    row = dict(
+                        row,
+                        text=f"{card['metric']}（{card['formula']}）为{card['value']}{card['unit']}",
+                    )
+            if not computed:
+                row = dict(row, text="缺少唯一可比计算结果，无法计算", refs=[])
+                kind = "待验证"
         refs = row.get("refs", [])
         text = row.get("text")
         if (
             kind not in ("事实", "管理层解释", "推断", "反证", "待验证")
             or not isinstance(text, str)
             or not text.strip()
-            or not grounded(text, refs, lookup)
+            or (not computed and not grounded(text, refs, lookup))
             or not isinstance(refs, list)
             or (not refs and kind != "待验证")
             or any(not isinstance(k, str) or k not in lookup for k in refs)
@@ -134,6 +162,19 @@ def validate(claims, lookup):
         else:
             valid.append(
                 dict(
+                    **{
+                        k: row[k]
+                        for k in (
+                            "id",
+                            "type",
+                            "depends",
+                            "counter",
+                            "alternatives",
+                            "level",
+                            "limits",
+                        )
+                        if k in row
+                    },
                     section=str(row.get("section", "发现"))[:35],
                     kind=kind,
                     text=text,
@@ -144,7 +185,9 @@ def validate(claims, lookup):
 
 
 class ModelPolicy:
-    def __init__(self, client, count, window):
+    def __init__(self, client, count, window, *, strict=False, auto_repair=False):
+        self.strict = strict
+        self.auto_repair = auto_repair
         self.client = client
         self.count = count
         self.window = window
@@ -155,7 +198,9 @@ class ModelPolicy:
     def __call__(self, prompt):
         ctx = json.loads(prompt)
         planning = ctx["task"]["tool"] == "plan"
-        system = SYSTEM + (PLAN if planning else REPORT)
+        system = SYSTEM + (
+            PLAN if planning else (STRICT if self.strict else "") + REPORT
+        )
         refs = {}
         groups = {}
         for group, prefix in [("facts", "F"), ("passages", "P"), ("calculations", "C")]:
@@ -184,7 +229,7 @@ class ModelPolicy:
             self.window, self.remaining
         ):
             group = next(
-                (g for g in ("calculations", "facts", "passages") if ctx.get(g)), None
+                (g for g in ("passages", "facts", "calculations") if ctx.get(g)), None
             )
             if not group:
                 raise ValueError("context_budget")
@@ -207,7 +252,12 @@ class ModelPolicy:
                 ]
             self.steps.append(result)
             return result
-        valid, rejected = validate(result.get("claims"), refs)
+        from .research_claims import graded
+
+        raw = result.get("claims")
+        if not self.strict and isinstance(raw, list):
+            raw = [graded(r, refs) if isinstance(r, dict) else r for r in raw]
+        valid, rejected = validate(raw, refs)
         used = list(dict.fromkeys(k for claim in valid for k in claim["refs"]))
         from .research_review import checked
 
@@ -219,7 +269,26 @@ class ModelPolicy:
         self.report["flagged_sources"] = {
             k: refs[k] for r in review["flags"] for k in r["claim"]["refs"]
         }
-        self.report["claims"] = review["claims"]
+        from .research_claims import typed
+
+        if self.strict:
+            self.report["claims"], self.report["dependencies"] = typed(
+                review["claims"], refs
+            )
+        else:
+            self.report["claims"] = review["claims"]
+            self.report["dependencies"] = {}
+            self.report["limitations"] = (
+                ["无法核实金额、口径或引用，相关结论未发布"]
+                if rejected or review["flags"]
+                else []
+            )
+        self.report["counter_sources"] = {
+            k: refs[k]
+            for node in self.report["dependencies"].values()
+            for k in node["counter"]
+            if k in refs
+        }
         used = list(
             dict.fromkeys(k for claim in review["claims"] for k in claim["refs"])
         )

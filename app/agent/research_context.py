@@ -134,6 +134,10 @@ class ContextEngine:
             from .research_focus import gaps, related
 
             include("open_needs", gaps(state))
+            from .research_focus import table_status
+
+            for record in table_status(state):
+                include("table_status", record)
             relevant = [a for a in relevant if related(state, a["topic"])]
         for signal in relevant:
             include(
@@ -175,13 +179,58 @@ class ContextEngine:
             for k in call["refs"]
         }
 
+        if task["tool"] == "conclude":
+            from .research_scan import CASH, PROFIT, CORE, OWNER, REV, COST
+
+            focus = set(focus)
+            if focus & {CASH, PROFIT}:
+                focus.update(
+                    (
+                        "经营净现金流与利润差额变动",
+                        "经营净现金流与利润差额",
+                        "上期经营净现金流与利润差额",
+                    )
+                )
+            if focus & {PROFIT, OWNER, CORE}:
+                focus.update(
+                    (
+                        "归母减扣非差额",
+                        "归母减扣非差额变动",
+                        "净利润变动桥",
+                        "净利润未解释差额",
+                    )
+                )
+            if focus & {REV, COST}:
+                focus.update(("毛利额", "毛利率", "毛利率变动", "毛利变动"))
+
         def rank(item):
             key, m = item
             return (
                 bool(task.get("company"))
                 and (task["company"], task["year"]) != (m["company"], m["report_year"]),
                 targeted and m["metric"] not in focus and not m.get("matches"),
+                targeted
+                and not (
+                    m.get("metric") in focus
+                    and m["evidence_type"] == "calculation"
+                    and m["metric"]
+                    in (
+                        "毛利变动",
+                        "经营净现金流与利润差额变动",
+                        "归母减扣非差额变动",
+                        "净利润变动桥",
+                        "毛利率变动",
+                        "营业利润其他变动残差",
+                        "经营净现金流与利润差额",
+                        "净利润未解释差额",
+                    )
+                ),
                 key not in requested,
+                not (
+                    task["tool"] == "conclude"
+                    and m["metric"] in focus
+                    and key.startswith("compare/")
+                ),
                 not m.get("adjustment_reason"),
                 not (
                     "追溯" in state["goal"]
@@ -196,6 +245,15 @@ class ContextEngine:
 
         # Reserve one key fact and one disclosure per company/year before filling.
         ordered = sorted(state["index"].items(), key=rank)
+        from .research_selection import enabled, select
+
+        if targeted and enabled("SET_SELECTION"):
+            passages = [v for v in ordered if v[1]["evidence_type"] == "passage"]
+            chosen = iter(select(passages, state["needs"], len(passages)))
+            ordered = [
+                next(chosen) if m["evidence_type"] == "passage" else (k, m)
+                for k, m in ordered
+            ]
         seen = set()
         front, rest = [], []
         for key, meta in ordered:
@@ -237,14 +295,17 @@ class ContextEngine:
 
                 # A preview is not a verified number. Full text is retained in SQLite.
                 text = withheld(card["content"])
-                offset = 0
-                if targeted and meta.get("matches"):
-                    from .research_focus import NEEDS
+                from .research_focus import excerpt
 
-                    match = re.search(NEEDS[meta["matches"][0]][3], text)
-                    if match:
-                        offset = max(0, match.start() - 90)
-                card["content"] = text[offset : offset + 420]
+                trusted = (
+                    card.get("card_type") == "verified_table"
+                    and card.get("verification_status") == "exact"
+                )
+                card["content"] = (
+                    card["content"]
+                    if trusted
+                    else excerpt(text, meta if targeted else {}, 420)
+                )
                 include(
                     "passages",
                     {
@@ -258,6 +319,10 @@ class ContextEngine:
                             "source",
                             "page_num",
                             "content",
+                            "card_type",
+                            "metric",
+                            "unit",
+                            "period",
                             "disclosure_version",
                         )
                     },
@@ -298,5 +363,11 @@ class ContextEngine:
         return text, {
             "input_tokens": self.count(text),
             "meter": self.meter,
+            "included_ids": [
+                x["evidence_id"]
+                for group in ("facts", "passages", "calculations")
+                for x in parts.get(group, [])
+                if "evidence_id" in x
+            ],
             "sections": {k: self.count(encode(v)) for k, v in parts.items()},
         }

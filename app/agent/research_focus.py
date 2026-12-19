@@ -17,14 +17,14 @@ NEEDS = {
         "收入构成|收入结构|分产品|主营业务构成",
         "note",
         "营业收入和营业成本",
-        "主营业务|其他业务",
+        "主营业务|其他业务|分产品|按产品分类|产品类别",
         [REV, COST, PROFIT],
     ),
     "偿债": (
         "偿债|债务|短期借款|流动性",
         "search",
         "借款变动原因",
-        "借款|偿债|授信",
+        "借款|偿债|授信|一年内到期|受限货币资金|使用受限",
         [
             "短期借款",
             "货币资金",
@@ -39,15 +39,39 @@ NEEDS = {
         "现金流|盈利质量|现金含量",
         "search",
         "经营活动现金流量净额变动原因",
-        "经营活动|回款|采购",
-        [CASH, PROFIT, OWNER, CORE, CAPEX, "存货", "应收账款", REV],
+        "经营活动|回款|采购|经营性应收项目|经营性应付项目|存货的减少",
+        [
+            CASH,
+            PROFIT,
+            OWNER,
+            CORE,
+            CAPEX,
+            "存货",
+            "应收账款",
+            REV,
+            "经营净现金流与利润差额",
+            "净现比",
+        ],
     ),
     "盈利": (
         "营业收入.{0,5}原因|盈利变化|利润.{0,5}原因|毛利",
         "search",
         "营业收入下降原因",
         "营业收入变动|销售价格|销量|成本变动",
-        [REV, COST, PROFIT, OWNER, CORE, "营业利润"],
+        [
+            REV,
+            COST,
+            PROFIT,
+            OWNER,
+            CORE,
+            "营业利润",
+            "所得税费用",
+            "利润总额",
+            "营业利润其他变动残差",
+            "营业外净额变动",
+            "净利润未解释差额",
+            "毛利变动",
+        ],
     ),
     "资产质量": (
         "应收|存货|资产质量|减值",
@@ -64,6 +88,43 @@ NEEDS = {
         [REV, COST, PROFIT, CASH],
     ),
 }
+# A broad passage hit alone cannot establish coverage of a breakdown.
+DETAIL = {
+    "经营": ("search", "分产品营业收入毛利率及产销量", "分产品|产销量|按产品分类"),
+    "盈利": (
+        "search",
+        "收入成本费用变动原因及毛利率",
+        "成本变动原因|毛利率比|费用变动原因",
+    ),
+    "收入构成": ("search", "分产品营业收入及营业成本", "分产品|按产品分类|产品类别"),
+    "现金流": (
+        "note",
+        "现金流量表补充资料 将净利润调节为经营活动现金流量",
+        "经营性应收项目|经营性应付项目|存货的减少",
+    ),
+    "偿债": (
+        "note",
+        "一年内到期的非流动负债及受限货币资金",
+        "一年内到期|受限货币资金|使用受限",
+    ),
+}
+
+
+def detail_hits(needs, text):
+    return [n for n in needs if n in DETAIL and re.search(DETAIL[n][2], text)]
+
+
+def excerpt(text, meta, limit):
+    """Window already masked text on the specific breakdown before broad hits."""
+    for names, patterns, pos in (("details", DETAIL, 2), ("matches", NEEDS, 3)):
+        for name in meta.get(names, []):
+            hit = re.search(patterns[name][pos], text)
+            if hit:
+                start = max(0, min(hit.start() - 90, len(text) - limit))
+                return text[start : start + limit]
+    return text[:limit]
+
+
 RELATED = {
     "盈利": "利润|收入|产销|价格|销量|成本|毛利|费用|非经常|业务|追溯|合并",
     "经营": "经营|销售|产品|价格|收入|利润|成本|产能|业务|销量",
@@ -133,6 +194,39 @@ def duplicate(a, b):
 
     x, y = grams(a), grams(b)
     return a == b or (bool(x and y) and len(x & y) / len(x | y) >= 0.75)
+
+
+def refresh_tables(state):
+    """Refresh scoped status without removing the immutable tool log."""
+    for task, audit in state.get("table_audit", {}).items():
+        _, company, year, _ = task.split("/", 3)
+        for c in state["index"].values():
+            metric = c.get("metric")
+            if (
+                metric in audit
+                and c.get("company") == company
+                and c.get("study_year") == int(year)
+                and c.get("card_type") == "verified_table"
+                and c.get("verification_status") == "exact"
+                and not c.get("incomparable")
+                and c.get("scope") == "合并"
+            ):
+                audit[metric] = "verified"
+
+
+def table_status(state):
+    labels = {
+        "not_retrieved": "尚未检索到",
+        "parse_failed": "表格解析失败",
+        "validation_failed": "数值未通过验证",
+        "ambiguous": "证据存在歧义",
+        "verified": "校验通过",
+    }
+    return [
+        [task.split("/")[1], task.split("/")[2], name, labels.get(stage, stage)]
+        for task, status in state.get("table_audit", {}).items()
+        for name, stage in status.items()
+    ]
 
 
 def gaps(s, cited=None):
