@@ -24,6 +24,7 @@ export function Header() {
       </div>
 
       <div className="flex w-[360px] shrink-0 items-center justify-end gap-2 laptop:w-[400px]">
+        <a href="/reports" className="text-sm font-medium text-blue-700">研究报告</a>
         <Button variant="ghost" size="icon" aria-label="切换主题">
           <Moon className="h-4 w-4" aria-hidden="true" />
         </Button>

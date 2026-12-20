@@ -62,8 +62,11 @@ async def main(a):
         api = Client(a)
         api.run = state["run_id"]
         try:
-            text = publish(journal, state, api, a.pdf)
-            (a.out / f"{a.company}-{a.year}.md").write_text(text, encoding="utf8")
+            text = publish(journal, state, api, a.pdf, recheck=a.recheck)
+            quality = state["annual_report"]["delivery"]
+            print(quality, flush=True)
+            suffix = ".review" if quality["status"] == "review" else ""
+            (a.out / f"{a.company}-{a.year}{suffix}.md").write_text(text, encoding="utf8")
         finally:
             api.http.close()
 
@@ -78,6 +81,11 @@ if __name__ == "__main__":
     parser.add_argument("--collection")
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--run")
+    parser.add_argument(
+        "--recheck",
+        action="store_true",
+        help="Validate cached chapter drafts and only repair failed sections",
+    )
     parser.add_argument("--budget", type=Decimal)
     parser.add_argument(
         "--config", type=Path, default=Path.home() / ".cheminvest/deepseek.json"

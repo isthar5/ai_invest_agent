@@ -487,6 +487,10 @@ class Research:
             from .research_questions import plan
 
             plan(s, c, y, signals, topics, enqueue)
+            if s.get("full_report"):
+                from .research_memory import follow_up
+
+                follow_up(self.db, s, enqueue)
         if tool in ("search", "note"):
             from .research_questions import update
 

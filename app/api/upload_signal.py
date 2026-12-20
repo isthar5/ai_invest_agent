@@ -16,12 +16,12 @@ async def upload_signal(file: UploadFile = File(...)):
     # 验证文件类型是否为 JSON 或 PDF
     if not file.filename.endswith((".json", ".pdf")):
         raise HTTPException(status_code=400, detail="Only JSON or PDF files are allowed")
-    
+
     # 确保目录存在
     os.makedirs(REPORT_PATH, exist_ok=True)
-    
+
     file_location = os.path.join(REPORT_PATH, file.filename)
-    
+
     try:
         with open(file_location, "wb+") as file_object:
             shutil.copyfileobj(file.file, file_object)

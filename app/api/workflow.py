@@ -548,6 +548,39 @@ async def resume_research(
         raise HTTPException(409, "Research busy or dataset changed") from exc
 
 
+@router.get("/workflow/research/{run_id}/memory")
+def research_memory(
+    run_id: str,
+    x_session_id: str = Header(min_length=1, max_length=128),
+    baseline: str | None = None,
+):
+    from app.agent.research_memory import timeline
+
+    db = research_engine().db
+    try:
+        state = db.load(x_session_id, run_id)
+        if not state.get("annual_report") or state["status"] != "completed":
+            raise KeyError(run_id)
+        return timeline(db, state, baseline)
+    except KeyError as exc:
+        raise HTTPException(404, "Unknown report, baseline or evidence") from exc
+
+
+@router.get("/workflow/research/{run_id}/report")
+def research_workspace(
+    run_id: str,
+    x_session_id: str = Header(min_length=1, max_length=128),
+):
+    from app.agent.report_delivery import workspace
+
+    db = research_engine().db
+    try:
+        state = db.load(x_session_id, run_id)
+        return workspace(state, lambda key: db.read(x_session_id, run_id, key))
+    except KeyError as exc:
+        raise HTTPException(404, "Unknown run, report or evidence") from exc
+
+
 @router.get("/workflow/research/{run_id}")
 async def research_status(
     run_id: str,

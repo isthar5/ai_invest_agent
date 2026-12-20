@@ -30,7 +30,7 @@ class CrossSkillFusion:
         """
         # 1. 输入校验与标准化
         inp = FusionInput(financial=financial, quant=quant, industry=industry, data_timestamp=data_timestamp)
-        
+
         # 2. 计算各维度得分
         f_score, f_conf, f_missing = cls._evaluate_financial(inp.financial.dict())
         q_score, q_conf, q_missing = cls._evaluate_quant(inp.quant.dict())
@@ -329,14 +329,14 @@ class CrossSkillFusion:
         risk_flags = getattr(financial, "risk_flags", [])
         if risk_flags:
             risks.extend(list(risk_flags)[:2])
-        
+
         volume_z = getattr(quant, "volume_z", None)
         if volume_z is not None:
             if volume_z > 2.5:
                 risks.append("成交量异常放大，警惕情绪过热")
             elif volume_z < -1.5:
                 risks.append("成交量极度萎缩，流动性风险")
-        
+
         comp = None
         if industry is not None:
             comp = getattr(industry, "comparison", None)
