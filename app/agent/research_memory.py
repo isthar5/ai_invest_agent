@@ -5,7 +5,9 @@ import sqlite3
 from contextlib import closing
 from decimal import Decimal
 from app.retrieval.financial import withheld
+from app.retrieval.disclosure import usable
 
+from .research_hypotheses import SEARCHES
 from .research_questions import TOPICS, update
 from .report_delivery import workspace
 
@@ -49,8 +51,13 @@ def baseline(options, requested=None):
 
 
 def follow_up(db, s, enqueue):
-    """Carry at most one historical topic into the existing budgeted queue."""
-    if not s.get("full_report") or not hasattr(db, "path") or "memory_review" in s:
+    """Carry the prior report into the existing budgeted queue."""
+    if (
+        not s.get("full_report")
+        or not s.get("memory_enabled", True)
+        or not hasattr(db, "path")
+        or "memory_review" in s
+    ):
         return
     prior = baseline(history(db, s))
     s["memory_review"] = dict(run=prior)
@@ -58,6 +65,8 @@ def follow_up(db, s, enqueue):
         return
     old = db.load(s["session_id"], prior)
     if old["annual_report"].get("delivery", {}).get("status") == "blocked":
+        return
+    if old.get("hypotheses") and carry(s, old, prior, enqueue):
         return
     for issue in sorted(
         old.get("issues", []), key=lambda x: x["priority"], reverse=True
@@ -72,6 +81,27 @@ def follow_up(db, s, enqueue):
             enqueue(s, "search", s["companies"][0], s["years"][0], topic, priority=25)
             s["memory_review"].update(topic=topic, hypothesis=h["hypothesis"])
             return
+
+
+def carry(s, old, run, enqueue):
+    """Load the prior report's hypotheses and search for both sides of each."""
+    co, year = s["companies"][0], s["years"][0]
+    s["memory"] = dict(
+        run=run, year=old["years"][0], hypotheses=old["hypotheses"], tasks={}
+    )
+    left = SEARCHES
+    for h in old["hypotheses"]:
+        for topic in (h["search"], h["against"]):
+            key = f"search/{co}/{year}/{topic}"
+            fresh = not any(t["id"] == key for t in s["tasks"])
+            if fresh and not left:
+                continue
+            enqueue(s, "search", co, year, topic, priority=30)
+            tasks = s["memory"]["tasks"].setdefault(h["id"], [])
+            if key not in tasks:
+                tasks.append(key)
+            left -= fresh
+    return True
 
 
 def snapshot(db, s, tracked):
@@ -145,9 +175,9 @@ def snapshot(db, s, tracked):
                     for k in h[side]
                 ]
                 for clue in item[side]:
-                    if not read(clue["id"]).get("scope"):
+                    if not usable(read(clue["id"])):
                         item["pending"].append(dict(clue, direction=side))
-                item[side] = [v for v in item[side] if read(v["id"]).get("scope")]
+                item[side] = [v for v in item[side] if usable(read(v["id"]))]
             item["status"] = (
                 "线索冲突"
                 if item["support"] and item["counter"]
@@ -208,6 +238,65 @@ def timeline(db, s, requested=None):
             or first["disclosure_version"] != second["disclosure_version"]
         ):
             differences.append(dict(previous=first, current=second))
+    resolutions = {
+        (v["company"], v["year"], v["metric"], v["period"]): v
+        for v in s.get("resolutions", [])
+    }
+    for d in differences:
+        v = resolutions.get(
+            (
+                s["companies"][0],
+                s["years"][0],
+                d["current"]["metric"],
+                d["current"]["period"],
+            )
+        )
+        if v:
+            d.update(reason=v.get("reason"), method=v.get("method"))
+    memory = s.get("memory") or {}
+    if memory.get("run") != prior or status == "blocked" or grade == "blocked":
+        memory = {}
+    earlier = old.get("annual_report", {}).get("evidence", {})
+    hypotheses = [
+        dict(
+            **{
+                k: r[k]
+                for k in (
+                    "id",
+                    "period",
+                    "statement",
+                    "question",
+                    "expect",
+                    "status",
+                    "note",
+                    "open",
+                    "side",
+                )
+            },
+            observations=[
+                dict(
+                    metric=o["metric"],
+                    expected=o["direction"],
+                    observed=o["observed"],
+                    key=o["key"],
+                )
+                for o in r["observations"]
+            ],
+            support=r["support"],
+            counter=r["counter"],
+            previous=[
+                dict(
+                    key=k,
+                    content=earlier[k]["content"],
+                    page=earlier[k].get("page_num"),
+                    kind=earlier[k]["kind"],
+                )
+                for k in r["evidence"]
+                if k in earlier
+            ],
+        )
+        for r in memory.get("review", [])
+    ]
     return dict(
         options=options,
         baseline=prior,
@@ -217,4 +306,11 @@ def timeline(db, s, requested=None):
         views=views,
         differences=differences,
         review=s.get("memory_review"),
+        hypotheses=hypotheses,
+        memory=dict(
+            run=memory.get("run"),
+            year=memory.get("year"),
+            searches=sum(len(v) for v in memory.get("tasks", {}).values()),
+            error=memory.get("review_error"),
+        ),
     )

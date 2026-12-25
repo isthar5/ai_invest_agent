@@ -94,6 +94,12 @@ async def readiness_check():
 
 
 # ==================== 注册业务路由 ====================
+from app.api.industry import router as industry_router
+app.include_router(industry_router, prefix='/api')
+from app.api.studio_tasks import router as tasks_router
+app.include_router(tasks_router, prefix='/api')
+from app.api.studio import router as studio_router
+app.include_router(studio_router, prefix="/api")
 app.include_router(chat_router, prefix="/api", tags=["Chat"])
 app.include_router(upload_router, prefix="/api", tags=["DataSync"])
 app.include_router(workflow_router, prefix="/api", tags=["Workflow"])

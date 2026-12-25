@@ -22,6 +22,18 @@ type Amount = {
   page_num?: number;
 };
 type MemoryData = {
+  hypotheses?: {
+    id: string;
+    period: number;
+    statement: string;
+    status: string;
+    note: string;
+    open: string;
+    previous: { key: string; content: string; page?: number }[];
+    observations: { metric: string; expected: string; observed?: string }[];
+    support: Clue[];
+    counter: Clue[];
+  }[];
   year: number;
   baseline?: string;
   quality: string;
@@ -175,6 +187,42 @@ export default function Memory({
               {b.disclosure_version}，页 {b.page_num || "缺失"}
               ），需核实调整原因。
             </p>
+          ))}
+          {data.hypotheses?.map((h) => (
+            <section key={h.id} className="my-4 rounded border bg-white p-4">
+              <strong>
+                {h.id} · {h.status}
+              </strong>
+              <p>
+                {h.period} 年假设　{h.statement}
+              </p>
+              <details>
+                <summary className="cursor-pointer text-blue-700">
+                  历史依据
+                </summary>
+                {h.previous.map((c) => (
+                  <p key={c.key}>
+                    {c.key} · {c.content} · 页 {c.page || "缺失"}
+                  </p>
+                ))}
+              </details>
+              {h.observations.map((o) => (
+                <p key={o.metric}>
+                  {o.metric}　预期{o.expected} / 本期{o.observed || "缺可比数"}
+                </p>
+              ))}
+              <Clues
+                view={{
+                  status: "本期线索",
+                  support: h.support,
+                  counter: h.counter,
+                  pending: [],
+                }}
+                year={data.year}
+              />
+              <p>{h.note}</p>
+              {h.open && <p>待核　{h.open}</p>}
+            </section>
           ))}
           {data.views.map((v) => (
             <div key={v.topic + v.hypothesis} className="mt-3 border-t pt-3">

@@ -201,6 +201,26 @@ class ModelPolicy:
         system = SYSTEM + (
             PLAN if planning else (STRICT if self.strict else "") + REPORT
         )
+        if ctx.get("quarter"):
+            system = system.replace("合并年报", "合并单季数据")
+            system += (
+                "单季度事后研究。程序单独展示所有增减率和同比原因原文。"
+                "不要重复列示计算或金额，重点回答经营含义、反证及待验证事项。"
+                "缺少证据写未取得，不得写未披露。演变原因与同期变化分开。"
+                "其他文字不写数字。管理层解释只摘录P卡原句，仅同比有效。"
+                "无单季原文的原因仅列待验证，不得将同比原因用于环比。"
+            )
+        if ctx.get("mode"):
+            system = (
+                SYSTEM
+                + REPORT
+                + (
+                    "事后研究。按mode和basis分析。ttm为连续四季，ytd为累计，annual为全年。"
+                    "P为背景，禁止直接归因。只对财务卡陈述事实，不写数字。"
+                    "针对本次问题提出可验证经营解释并引用线索，标明待验证。"
+                    "说明哪些反证可以推翻解释。不要将未取得写成未披露。"
+                )
+            )
         refs = {}
         groups = {}
         for group, prefix in [("facts", "F"), ("passages", "P"), ("calculations", "C")]:
@@ -216,6 +236,11 @@ class ModelPolicy:
                     for name, v in item.items()
                     if name not in ("evidence_id", "source", "inputs") and v is not None
                 }
+        protected = set()
+        if ctx.get("operands"):
+            from .research_binding import localize
+
+            protected = localize(ctx, refs)
         if self.steps:
             ctx["history"] = [
                 {
@@ -228,12 +253,17 @@ class ModelPolicy:
         while self.count(encode(ctx)) + self.count(system) + 64 > min(
             self.window, self.remaining
         ):
-            group = next(
-                (g for g in ("passages", "facts", "calculations") if ctx.get(g)), None
+            removable = (
+                (g, k)
+                for g in ("passages", "facts", "calculations")
+                for k in reversed(ctx.get(g, {}))
+                if k not in protected
             )
-            if not group:
+            pair = next(removable, None)
+            if not pair:
                 raise ValueError("context_budget")
-            key, _ = ctx[group].popitem()
+            group, key = pair
+            del ctx[group][key]
             del refs[key]
         result = self.client.ask(system, ctx, planning, self.count)
         if planning:
@@ -257,7 +287,14 @@ class ModelPolicy:
         raw = result.get("claims")
         if not self.strict and isinstance(raw, list):
             raw = [graded(r, refs) if isinstance(r, dict) else r for r in raw]
+        blocked = []
+        if ctx.get("quarter") and isinstance(raw, list):
+            from .quarterly import allowed
+
+            blocked = [r for r in raw if not allowed(r, refs)]
+            raw = [r for r in raw if allowed(r, refs)]
         valid, rejected = validate(raw, refs)
+        rejected.extend(blocked)
         used = list(dict.fromkeys(k for claim in valid for k in claim["refs"]))
         from .research_review import checked
 

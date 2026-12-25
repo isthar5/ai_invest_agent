@@ -99,7 +99,28 @@ class ContextEngine:
         self.count = tokenizer or count_tokens
         self.meter = "local_tokenizer" if tokenizer else "context_manager_estimate"
 
+    def temporal(self, rows, changes, limit):
+        """Whole references only. Never insert candidate matches or orphan deltas."""
+        part = {"changes": {}, "temporal": []}
+        for row in reversed(rows):
+            part["temporal"].append(row)
+            if self.count(encode(part)) > limit:
+                part["temporal"].pop()
+        for uid, change in changes.items():
+            present = {
+                r["evidence_id"] for r in part["temporal"] if r["object_id"] == uid
+            }
+            if change and set(change["inputs"]) <= present:
+                part["changes"][uid] = change
+                if self.count(encode(part)) > limit:
+                    del part["changes"][uid]
+        return dict(parts=part, input_tokens=self.count(encode(part)), meter=self.meter)
+
     def build(self, state, task, limit):
+        if state.get("quarter"):
+            from .quarterly import build
+
+            return build(self, state, task, limit)
         parts = {
             "goal": state["goal"],
             "constraints": [
@@ -114,9 +135,28 @@ class ContextEngine:
         if self.count(encode(parts)) > limit:
             raise ValueError("context_budget")
 
+        reserve = 0
+        if state.get("targets"):
+            reserve = sum(
+                self.count(
+                    encode(
+                        [
+                            co,
+                            y,
+                            dict.fromkeys(state["targets"], "x" * 64),
+                            "仅按指定ID取值，缺失或冲突不得替代",
+                        ]
+                    )
+                )
+                + 20
+                for co in state["companies"]
+                for y in state["years"]
+                if not task.get("company") or (co, y) == (task["company"], task["year"])
+            )
+
         def include(section, item):
             parts.setdefault(section, []).append(item)
-            if self.count(encode(parts)) > limit:
+            if self.count(encode(parts)) > limit - reserve:
                 parts[section].pop()
                 if not parts[section]:
                     del parts[section]
@@ -208,6 +248,8 @@ class ContextEngine:
             return (
                 bool(task.get("company"))
                 and (task["company"], task["year"]) != (m["company"], m["report_year"]),
+                bool(state.get("targets"))
+                and m["metric"] not in state.get("targets", []),
                 targeted and m["metric"] not in focus and not m.get("matches"),
                 targeted
                 and not (
@@ -328,10 +370,9 @@ class ContextEngine:
                     },
                 )
             elif meta["evidence_type"] == "fact":
-                if (
-                    card.get("role") == "prior"
-                    and card.get("disclosure_version") == "调整后"
-                ):
+                if card.get("role") == "prior" and str(
+                    card.get("disclosure_version") or ""
+                ).startswith(("调整后", "比较栏（")):
                     for v in state.get("resolutions", []):
                         if (v["company"], v["year"], v["metric"], v["period"]) == (
                             card["company"],
@@ -346,6 +387,8 @@ class ContextEngine:
                                 before_unit=v["before"]["unit"],
                                 original_source=v["reports"][1],
                                 original_id=v["sources"][1],
+                                reason=v.get("reason"),
+                                method=v.get("method"),
                             )
                             break
                 include(
@@ -359,6 +402,23 @@ class ContextEngine:
                 )
             elif meta["evidence_type"] == "calculation":
                 include("calculations", card)
+        if state.get("targets"):
+            reserve = 0
+            from .research_binding import bind
+
+            for co in state["companies"]:
+                for year in state["years"]:
+                    if task.get("company") and (task["company"], task["year"]) != (
+                        co,
+                        year,
+                    ):
+                        continue
+                    mapping = bind(parts, state["targets"], co, year)
+                    if not include(
+                        "operands",
+                        [co, year, mapping, "仅按指定ID取值，缺失或冲突不得替代"],
+                    ):
+                        raise ValueError("context_budget")
         text = encode(parts)
         return text, {
             "input_tokens": self.count(text),

@@ -25,7 +25,10 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from app.agent.research import Research, Request as ResearchRequest
 from app.agent.research_context import Journal, StaleRun
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from datetime import date
+from typing import Literal
+from pydantic import BaseModel, Field
+from app.agent.temporal_detection import DetectionConfig, from_track, list_detectors
 
 logger = logging.getLogger("api.workflow")
 
@@ -382,7 +385,6 @@ async def _run_rag_workflow(yielder, query: str) -> str:
             references.append(f"[{index}] {location}")
         return result + "\n\n检索来源\n" + "\n".join(references)
 
-
     return await _run_step(
         yielder, "answer-generation", "Answer Generation", "llm", answer
     )
@@ -506,6 +508,7 @@ async def workflow_run(req: WorkflowRunRequest):
         },
     )
 
+
 # Explicit opt-in: normal chat never starts a long-running research job.
 
 
@@ -546,6 +549,212 @@ async def resume_research(
         raise HTTPException(404, "Unknown research") from exc
     except (StaleRun, ValueError) as exc:
         raise HTTPException(409, "Research busy or dataset changed") from exc
+
+
+class TemporalRequest(BaseModel):
+    runs: list[str] = Field(min_length=1, max_length=24)
+    company: str = Field(min_length=1, max_length=80)
+    kind: Literal["metric", "product", "segment", "project"]
+    names: list[str] = Field(default_factory=list, max_length=16)
+    start: int
+    end: int
+    as_of: date
+    operation: Literal[
+        "get_entity_history",
+        "compare_entity_states",
+        "search_temporal_evidence",
+        "trace_disclosure_versions",
+        "get_entity_events",
+        "get_event_transitions",
+        "search_events",
+        "get_events_as_of",
+        "search_project_states",
+        "detect_changes",
+    ]
+    query: str = Field(default="", max_length=200)
+    match_mode: Literal["exact", "hybrid"] = "hybrid"
+    top_k: int = Field(default=5, ge=1, le=30)
+    entity_id: str = ""
+    event_type: str = ""
+    metric: str = ""
+    detection: DetectionConfig = Field(default_factory=DetectionConfig)
+    data_version: str | None = None
+    event_strategy: Literal[
+        "auto", "legacy", "relevance", "importance", "mmr", "coverage"
+    ] = "auto"
+    event_weights: tuple[float, float, float, float, float] = (
+        0.55,
+        0.15,
+        0.12,
+        0.08,
+        0.10,
+    )
+    window: int = Field(default=4000, ge=512, le=16000)
+
+
+@router.get("/workflow/research/temporal/detectors")
+def temporal_algorithms():
+    return list_detectors()
+
+
+@router.post("/workflow/research/temporal")
+def temporal_research(
+    req: TemporalRequest, x_session_id: str = Header(min_length=1, max_length=128)
+):
+    """Only this explicit route opts into tracking. Dates come from trusted sources."""
+    import os
+    from pathlib import Path
+
+    from app.agent.temporal import project
+    from app.agent.research_context import ContextEngine
+
+    if req.start > req.end or any(not n.strip() or len(n) > 120 for n in req.names):
+        raise HTTPException(422, "Invalid entity or interval")
+    manifest = os.getenv("TEMPORAL_DISCLOSURES")
+    dates = json.loads(Path(manifest).read_text("utf8")) if manifest else {}
+    db = research_engine().db
+    try:
+        memory, rows, bank, excluded = project(
+            db,
+            x_session_id,
+            req.runs,
+            req.company,
+            req.as_of,
+            dates,
+            req.kind,
+            req.names,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Unknown research or evidence") from exc
+    try:
+        if req.operation == "detect_changes":
+            try:
+                return from_track(db.path, x_session_id, rows, bank, req)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if req.operation == "search_project_states":
+            from app.agent.project_states import indexed, retrieve
+
+            if req.kind != "project":
+                raise HTTPException(422, "Projects only")
+            hits = retrieve(indexed(db.path, x_session_id, rows, bank), req)
+            trusted = {h["entity_id"] for h in hits if h["match"] == "track"}
+            evidence = [r for r in rows if r["object_id"] in trusted]
+            return dict(
+                tracks=hits,
+                excluded=excluded,
+                context=ContextEngine(db).temporal(evidence, {}, req.window),
+            )
+        if req.operation in (
+            "get_entity_events",
+            "get_event_transitions",
+            "search_events",
+            "get_events_as_of",
+        ):
+            from app.agent.project_events import query_events, report_event
+
+            if req.kind != "project":
+                raise HTTPException(422, "Project events only")
+            events = query_events(db.path, x_session_id, rows, bank, req)
+            refs = {
+                (e["entity_id"], *source)
+                for e in events
+                for state in (e["previous_state"], e["current_state"])
+                if state
+                for source in state["sources"]
+            }
+            evidence = [
+                r for r in rows if (r["object_id"], r["run"], r["evidence_id"]) in refs
+            ]
+            engine = ContextEngine(db)
+            from app.agent.research_context import encode
+
+            strategy = req.event_strategy
+            if strategy == "auto":
+                strategy = "relevance" if req.query.strip() else "legacy"
+            if strategy != "legacy":
+                from app.agent.event_selection import features, select
+
+                weights = req.event_weights
+                if not all(0 <= v <= 1 for v in weights) or not sum(weights):
+                    raise HTTPException(422, "Invalid event weights")
+                parts, ranking = select(
+                    events,
+                    features(events, req.query),
+                    strategy,
+                    engine.count,
+                    req.window,
+                    req.top_k,
+                    weights,
+                )
+                return dict(
+                    events=events,
+                    evidence=evidence,
+                    excluded=excluded,
+                    ranking=ranking,
+                    context=dict(
+                        parts=parts,
+                        input_tokens=engine.count(encode(parts)),
+                        meter=engine.meter,
+                    ),
+                )
+            parts = {"events": []}
+            for event in reversed(events):
+                parts["events"].append(report_event(event))
+                if engine.count(encode(parts)) > req.window:
+                    parts["events"].pop()
+            return dict(
+                events=events,
+                evidence=evidence,
+                excluded=excluded,
+                context=dict(
+                    parts=parts,
+                    input_tokens=engine.count(encode(parts)),
+                    meter=engine.meter,
+                ),
+            )
+        rows = [r for r in rows if req.start <= r["year"] <= req.end]
+        visible = {(r["run"], r["evidence_id"]) for r in rows}
+        ids = {r["object_id"] for r in rows}
+        if req.operation == "trace_disclosure_versions":
+            rows = [r for r in rows if r["year"] == req.end]
+            ids = {r["object_id"] for r in rows}
+        changes = {}
+        if req.operation == "compare_entity_states":
+            for uid in ids:
+                changes[uid] = memory.compare_entity_states(
+                    uid, req.start, req.end, lambda run, key: bank[run, key]
+                )
+        return dict(
+            evidence=rows,
+            changes=changes,
+            excluded=excluded,
+            unknown_disclosure_dates=getattr(memory, "unknown_dates", None),
+            relationships=[
+                dict(
+                    event=o.event or "ambiguous",
+                    run=o.run,
+                    name=o.entity.name,
+                    evidence_id=o.evidence_id,
+                    period=o.period.year,
+                )
+                for o in memory.pending
+                if req.start <= o.period.year <= req.end
+            ],
+            candidates=[
+                vars(c)
+                for c in memory.candidates
+                if c.track in ids and (c.run, c.evidence_id) in visible
+            ],
+            pending=[
+                o.evidence_id
+                for o in memory.pending
+                if req.start <= o.period.year <= req.end
+            ],
+            context=ContextEngine(db).temporal(rows, changes, req.window),
+        )
+    finally:
+        memory.db.close()
 
 
 @router.get("/workflow/research/{run_id}/memory")

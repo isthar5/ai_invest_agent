@@ -2,3 +2,6 @@
 fastembed>=0.9,<1
 PyMuPDF>=1.24,<3
 sentence-transformers>=3,<6
+
+# Chemical coverage workspace
+duckdb==1.5.5

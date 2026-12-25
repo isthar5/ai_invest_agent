@@ -1,301 +1,136 @@
-<p align="center">
-  <h1 align="center">🧪 ChemInvest AI Copilot</h1>
-  <p align="center">化工行业智能投研 Agent — Multi-Agent + Workflow + RAG + Text-to-SQL</p>
-</p>
+# ChemInvest · 化工行业智能投研工作台
 
-<p align="center">
-  <a href="https://github.com/isthar5/ai_invest_agent"><img src="https://img.shields.io/badge/Python-3.11+-blue?style=flat-square" alt="Python 3.11+"></a>
-  <a href="https://github.com/isthar5/ai_invest_agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License"></a>
-</p>
+**Evidence-driven financial research for the chemical industry**
 
----
+从一个经营问题出发，查阅财报、复算指标、追踪项目，最后交付一份能回到原文核对的研究报告。
 
-## 🚀 什么是 ChemInvest AI Copilot？
+[快速开始](#快速开始) · [工作台](#研究工作台) · [研究方法](#研究方法) · [数据与隐私](#数据与隐私)
 
-ChemInvest 是一个**面向化工行业的企业级 AI 投研平台**，覆盖从年报入库、知识检索到智能研报生成的完整链路。
+## 能用它研究什么？
 
-- **Multi-Agent 协作**：Router 模式调度 4 个专业 Agent（财报分析 / 行业对标 / Text-to-SQL / RAG），自动分派任务、并发执行、结果融合。
-- **Workflow 引擎**：YAML 声明式工作流 → ExecutionPlan → 多 Executor 并行执行，支持依赖编排、超时重试、状态追踪。
-- **混合 RAG 检索**：Dense + Sparse 双路并行召回 → Cross-Encoder 精排 Top-K → MMR 去冗重排，在 277 份化工年报上 Recall@10 达到 0.84。
-- **Text-to-SQL 管线**：自研 Schema Linking → SQL 生成 → Guard 安全校验 → 执行 → LLM 结果解释，自然语言查财务数据库。
-- **Go 工具调度层**：Go + Gin 高性能工具服务，Schema 自动发现，并发调用降低延迟 45%。
-  
-  ![Dashboard](docs/images/演示图.gif)
+| 研究问题 | 系统如何调查 |
+| --- | --- |
+| 收入增长，为什么归母利润反而下降？ | 拆解收入、成本和毛利变化，回查分产品盈利、销量、价格及管理层解释。 |
+| 经营现金流高于利润，是回款改善吗？ | 对照合并净利润与现金流调节表，区分非现金项目、存货和经营性往来。 |
+| 新材料项目已经转固，是否开始贡献利润？ | 对照历年投资承诺、在建工程和投产披露，分别记录计划、建设、转固、商业投产和收益证据。 |
+| 账面资金不足以覆盖短债，是否依赖续贷？ | 核对到期结构、受限资金和可用授信，保留不能由覆盖率单独确定的判断。 |
 
----
+项目聚焦化工企业。开发中使用过万华化学、云天化、卫星化学等企业的公开披露。**仓库不附带企业财报、研究数据库或可直接使用的知识库**，实际覆盖取决于本地资料。
 
-## 🧭 快速导航
+## 研究工作台
 
-| 链接                 | 说明                                |
-|:------------------ |:--------------------------------- |
-| ⚡ [快速启动](#-快速开始)   | 本地搭建前后端服务                         |
-| 🏗️ [架构设计](#-核心设计) | Multi-Agent + Workflow 架构详解       |
-| 📊 [检索评估](#-检索评估)  | RAG 在 277 份化工年报上的评测               |
-| 🖥️ [控制台](#-控制台)   | Dashboard · Chat · Workflow Trace |
-| ❓ [常见问题](#-常见问题)   | FAQ                               |
+通过 Studio 选择企业、报告期间和研究目标。可以查看工具执行进度、证据、计算输入、模型用量及估算费用，刷新后从任务历史继续查看结果。
 
----
+| 模式 | 用途 | 运行条件 |
+| --- | --- | --- |
+| Local | 财务查询与确定性计算 | 已配置本地财务数据，无模型费用 |
+| Quick Research | 快速解读财务变化 | 服务端模型配置及预算 |
+| Deep Research | 围绕竞争性解释调查支持材料和反证 | 目前优先支持一至三季度 |
+| Full Report | 财报点评、重大事件点评或通用经营与信用研究 | 已接入的年度报告，项目点评还需要项目轨迹 |
 
-## 📑 目录
+**从调查到交付**　正式报告按核心观点、业务驱动、现金流和风险组织。展开研究底稿可以核对调查方向、假设、证据缺口及原文。支持 Markdown 编辑和本地保存、PDF 原文定位，以及新点评报告的 A4 图文打印。
 
-- [🚀 什么是 ChemInvest](#-什么是-cheminvest-ai-copilot)
-- [✨ 核心功能](#-核心功能)
-- [🏗️ 核心设计](#-核心设计)
-- [💡 项目质量](#-项目质量怎么样)
-- [🖥️ 控制台](#-控制台)
-- [📊 检索评估](#-检索评估)
-- [⚡ 快速开始](#-快速开始)
-- [🗺️ Roadmap](#-roadmap)
-- [❓ 常见问题](#-常见问题)
+![ChemInvest 图文研报示例，使用合成数据](docs/images/report-preview.png)
 
----
+*上图由仓库中的排版组件渲染。企业和全部数值均为虚构，仅演示季度趋势、业务结构及自由现金流变动桥。*
 
-## ✨ 核心功能
+## 研究方法
 
-```
-✓ Multi-Agent 协作          Router → 4 专业 Agent，并发执行 + 结果融合
-✓ Workflow 引擎             YAML 定义 → ExecutionPlan → 多 Executor 并行
-✓ Workflow Trace             SSE 实时推送步骤状态，前端可视化渲染
-✓ 混合 RAG 检索             Dense + Sparse 双路 → Rerank → MMR
-✓ Text-to-SQL Pipeline      Schema Link → Guard → Execute → Interpret
-✓ 量化预测引擎              LightGBM 多因子模型 + SHAP 特征归因
-✓ Go 工具调度层             Go + Gin 高性能服务，并发调用低延迟
-✓ 分层记忆系统              短期会话 + 长期偏好 + 自动摘要压缩
-✓ Prompt Registry          模板版本化 + 变量注入 + 上下文裁剪
-✓ 企业财务画像              营收/利润/ROE 财务卡片 + 风险雷达图
+- **金融双路径检索**　精确数值优先查结构化事实，经营解释回查年报和附注。复用 Qdrant、Dense / Sparse 混合召回与可选 BGE 重排。
+- **确定性财务计算**　Python 处理累计值差分、同比环比、TTM、盈利能力和偿债分析。区分合并、归母与扣非归母口径，保留公式、输入和来源。缺失数据不填零。
+- **主动研究**　Research Agent 根据目标和证据缺口规划调查，Context Engine 按任务组织材料。SQLite 保存任务及检查点，SSE 同步进度。支持协作式取消及有条件恢复。
+- **跨期记忆**　以对象轨迹和事件记忆组织产品、业务板块及工程项目。区分报告期间和披露时间。缺失观测不代表项目终止。
+- **行业覆盖管理**　可选只读接入 Quant V5，查看企业数据缺口、财务指标及研究入口。同行比较需核实业务结构和原料路线。
+- **变化检测**　PELT、Binary Segmentation、Page-Hinkley、ADWIN 等作为可选调查线索。统计信号本身不能证明经营原因。
+
+```mermaid
+flowchart LR
+    A[React Studio] --> B[FastAPI / Workflow]
+    B --> C[Research Agent]
+    C <--> D[Research State / Context Engine]
+    C --> E[财务计算与检索工具]
+    E --> F[财报 / Qdrant / SQLite]
+    E --> G[项目轨迹与事件记忆]
+    F --> H[证据注册表]
+    G --> H
+    H --> C
+    C --> I[报告蓝图与研究底稿]
+    I --> A
 ```
 
----
+### 源码导航
 
-## 🏗️ 核心设计
+| 模块 | 入口 |
+| --- | --- |
+| Studio 与任务管理 | [前端](frontend/src/pages/Studio.tsx) · [任务 API](app/api/studio_tasks.py) |
+| 研究循环与上下文 | [Research](app/agent/research.py) · [Context](app/agent/research_context.py) |
+| 可信计算与绑定 | [季度状态](app/agent/quarter_state.py) · [财务口径](app/agent/research_binding.py) |
+| 时序研究 | [项目事件](app/agent/project_events.py) · [变化检测](app/agent/temporal_detection.py) |
+| 研报交付 | [研究蓝图](scripts/report_blueprint.py) · [图文排版](frontend/src/pages/publication.ts) |
 
-采用前后端分离架构，后端按职责分层：
+项目参考了 FinGEAR、FINCARDS、RAGChecker、RARR 的检索和证据验证思路，以及 VideoAgent、ByteTrack、EventMemAgent 等项目的对象关联和记忆机制。部分方法仅用于对照实验。详见[时序模块来源及许可](third_party/temporal/README.md)。
 
-![Dashboard](docs/images/首图.png)
+## 快速开始
 
-### 核心链路
+### 最小开发环境
 
-![Dashboard](docs/images/结构图.png)
-
----
-
-## 💡 项目质量怎么样？
-
-### 1. 代码规模
-
-| 维度        | 数据                             |
-|:--------- |:------------------------------ |
-| Python 后端 | ~25,000 行，覆盖 8 个核心模块、40+ 个源文件  |
-| React 前端  | ~15,000 行 TypeScript，20+ 页面/组件 |
-| Go 工具层    | ~3,000 行，gRPC + Protobuf       |
-| YAML 配置   | Prompt 模板 + Workflow 定义，声明式管理  |
-| 检索测试集     | 277 份化工行业年报（200+ 家上市公司）        |
-
-### 2. 工程规范
-
-- **分层架构**：`api/ → agent/ → workflow/ → runtime/ → services/ → retrieval/`，每层职责清晰，不存在跨层调用。
-- **自研 Workflow 框架**：YAML 声明式定义 → TaskBuilder 构建执行计划 → Executor 并行调度，支持 `depends_on` 依赖编排、超时重试、Stage 分段、SSE 实时追踪。
-- **Prompt Registry**：Prompt 模板集中管理（`configs/prompts/`），支持版本号、变量注入 `${variable}`、Token 窗口裁剪、多模板链式组合。
-- **多线程池 + Context 透传**：按工作负载特征配置独立线程池（MCP 调用、检索、模型流式输出等），通过 `RequestContext` 确保 Trace 信息不丢失。
-- **三态熔断器**：CLOSED → OPEN → HALF_OPEN，每个模型独立健康检查，失败自动降级到备选模型，业务层无感知。
-- **流式输出**：SSE 实时推送，首包探测机制保证模型切换时用户无感知。
-
-### 3. 可扩展性
-
-| 扩展点          | 方式                                               |
-|:------------ |:------------------------------------------------ |
-| 新增 Skill     | 实现 Skill 接口，自动注册到 SkillRegistry                  |
-| 新增 Agent     | 继承 BaseAgent，Router 自动发现路由                       |
-| 新增检索通道       | 实现 HybridRetriever 接口，加入检索管线                     |
-| 新增 Executor  | 实现 Executor 接口，YAML 中声明即可引用                      |
-| 新增 Prompt 模板 | 在 `configs/prompts/` 新增 YAML，PromptRegistry 自动加载 |
-| 新增数据源        | 实现 DataEngine 接口，pipeline 中自由组合                  |
-
-### 4. 生产级特性
-
-| 特性        | 说明                                             |
-|:--------- |:---------------------------------------------- |
-| 限流        | 全局并发限制 + API 级别限流，防止模型调用被打爆                    |
-| 熔断        | 模型健康检查 + 失败计数，自动熔断不可用模型                        |
-| 可观测性      | 全链路 RequestID 追踪 + Metrics + Logger + Usage 统计 |
-| 流式输出      | SSE 实时推送，首包探测保证模型切换无感知                         |
-| 会话记忆      | 短期滑动窗口 + 长期偏好存储 + 自动摘要压缩                       |
-| Schema 缓存 | Text-to-SQL 的 Schema 信息预热缓存，加速 Schema Linking  |
-
----
-
-## 🖥️ 控制台
-
-### 用户问答界面
-
-用户可以在输入框中直接输入问题，输入框下方提供示例问题标签，点击自动填充：
-
-- ✅ 自然语言输入
-- ✅ 示例问题快速填充
-- ✅ Markdown 格式渲染
-- ✅ 代码高亮显示
-- ✅ 推理过程可视化
-
-### 企业管理面板
-
-一站式查看企业财务画像：
-
-- 📊 营收 / 利润 / ROE 财务卡片
-- 📈 风险雷达图
-- 🔗 知识图谱关联
-- 📝 AI 生成的经营分析报告
-
-### Workflow Trace
-
-实时查看 Agent 工作流执行状态：
-
-```
-Router → Text2SQL Agent
-  ├─ ✅ Schema Linking   (120ms)
-  ├─ ✅ SQL Generation   (350ms)
-  ├─ ✅ Guard Validate   (45ms)
-  ├─ ✅ SQL Execute      (210ms)
-  └─ ⏳ LLM Interpret    (进行中...)
-```
-
----
-
-## 📊 检索评估
-
-在 **277 份化工行业年报**测试集上：
-
-| 指标        | 基线 (Hybrid) | + Reranker | 提升       |
-|:--------- |:-----------:|:----------:|:--------:|
-| Recall@10 | 0.65        | 0.84       | **+29%** |
-| MRR       | 0.42        | 0.61       | **+45%** |
-| NDCG@10   | 0.51        | 0.72       | **+41%** |
-
-> 评估脚本：`scripts/evaluate_retrieval.py`，支持自定义测试集与指标扩展。
-
----
-
-## ⚡ 快速开始
-
-### 环境要求
-
-- Python 3.11+
-- Node.js 18+
-- Docker & Docker Compose
-- [DeepSeek API Key](https://platform.deepseek.com/)（或兼容的 OpenAI SDK 接口）
-
-### 本地搭建
+使用 Python 3.12 和 Node.js 24。基础 API、路由和测试不需要模型密钥。以下命令从仓库根执行。Windows PowerShell 用 `.venv\Scripts\Activate.ps1` 激活，或直接调用 `.venv\Scripts\python.exe`。
 
 ```bash
-# 1. 克隆项目
-git clone https://github.com/isthar5/ai_invest_agent.git
-cd ai_invest_agent
-
-# 2. 配置环境变量
-cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY
-
-# 3. 启动基础设施
-docker compose up -d        # Qdrant + Redis
-
-# 4. 安装 Python 依赖
-pip install -r app/requirements.txt
-
-# 5. 导入化工行业数据（可选，用于 Text-to-SQL）
-python scripts/download_finance.py
-
-# 6. 启动后端
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-
-# 7. 启动 Go 工具层（可选）
-cd go-runtime && go run cmd/scheduler/main.go
-
-# 8. 启动前端
-cd frontend && npm install && npm run dev
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -c requirements-lock.txt
+python -m pip check
+python -m pytest tests -q
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-浏览器打开 `http://localhost:5173`。
-
-### Docker 一键启动
+在另一个终端启动前端。开发代理指向本地 8000 端口。
 
 ```bash
-docker compose up -d
-# Qdrant :6333 | ChemInvest :8000 | Redis :6379
+cd frontend
+npm ci --ignore-scripts
+npm run build
+npm run dev
 ```
 
----
+访问 http://localhost:5173 。页面企业资料及部分流程来自演示数据。GET /health 只检查进程。GET /ready 检查 Redis、Qdrant 非空集合及命名向量、金融库五张表、模型密钥配置、FastEmbed 和 SQL 解析器，缺项返回 503。它不下载权重、不验证密钥有效性，也不保证实际检索效果。
 
-## 🗺️ Roadmap
+### 按需启用业务依赖
 
-```
-✅ Multi-Agent 协作              Router + 4 专业 Agent
-✅ Workflow DAG                  有向无环图任务编排
-✅ Hybrid RAG                    双路检索 + Rerank + MMR
-✅ Text-to-SQL Pipeline          Schema Link → Guard → Execute → Interpret
-✅ Workflow Trace                实时步骤可视化 (SSE)
-✅ Enterprise Dashboard          企业财务画像面板
-✅ Go Sidecar                    高性能工具调度层
-
-☐ Plugin Framework              插件化 Skill 扩展
-☐ MCP 协议支持                  Model Context Protocol 集成
-☐ 多轮对话深度思考              记忆压缩 + 多步推理
-☐ 策略回测平台                  历史信号回测 + 业绩归因
-☐ Agent 市场                    Agent & Skill 模板市场
-```
+- 将 .env.example 中所需变量写入本地 .env，勿覆盖已有配置。主 API 使用 app.config.settings.Settings 加载环境。独立脚本请在进程环境中显式设置变量。
+- 复用已有服务时先运行 `python -m scripts.check_infra`。该命令只读检查 Redis、金融表及 Qdrant 集合，用一条已有向量做双路查询，不输出原文、不调用模型。缺表、缺集合、样本缺向量或查询未命中均返回非零。模型依赖另看 /ready。
+- 新环境运行 `docker compose up -d --wait`，停止用 `docker compose stop`。独立命名卷默认空，启动不会导入语料。若 6379、6333、6334 已占用，请复用原服务或分别改 REDIS_PORT、QDRANT_PORT、QDRANT_GRPC_PORT 并同步 MEMORY_REDIS_URL。TEXT2SQL_REDIS_URL 默认继承它。
+- 默认 REST 6333，只有映射 gRPC 端口后才设置 QDRANT_PREFER_GRPC=true。finance_reports 需要 512 维 Cosine dense_vector 以及 bm25。已有库禁止重建。工作流总超时 WORKFLOW_TIMEOUT 默认 120 秒。事件以 workflow_failed 或 workflow_complete 标识结果，done 仅表示连接结束。
+- 检索和可选重排依赖见 requirements-optional.txt。它们不在基础环境锁定范围内。模型需另行准备。量化训练、采集和 PDF 批处理工具不属于最小启动范围。
+- 金融库默认只读打开 data/chemical_stocks.db。用 python -m scripts.import_csv_to_text2sql 从 data/csv 导入，或指定 TEXT2SQL_CSV_DIR 和全新 TEXT2SQL_IMPORT_PATH。暂存完成才通过同文件系统硬链接发布，不覆盖旧文件。缺 CSV 会跳过对应表，需核对行数、表和字段后再切换 TEXT2SQL_DB_URL。切回旧库时恢复环境变量并重启服务。不要把未经核验的数据用于报告。
+- Go 调度器为独立模拟执行入口，基础 API 无需启动它。两个 Go 模块可在各自目录执行 go test -mod=readonly ./... 进行编译检查。
+- 依赖锁来自 Windows Python 3.12 环境。基础 CI 使用同一约束安装。更新版本时在干净虚拟环境复测并更新锁。
 
 ---
 
-## ❓ 常见问题
+### 启用 Studio
 
-<details>
-<summary><b>Q: 和 LangChain / LlamaIndex 的 Demo 有什么区别？</b></summary>
+1. 按 [.env.example](.env.example) 配置本地环境。季度状态、原件目录和报告目录分别使用 `QUARTERLY_STATE`、`QUARTERLY_REPORT_ROOT` 和 `STUDIO_REPORTS`。时序依赖见 [requirements-temporal.txt](requirements-temporal.txt)。
+2. 打开 [Studio](http://localhost:5173/studio)，先用 Local 检查数据和证据定位。
+3. 如需付费研究，在服务端配置 `STUDIO_MODEL_CONFIG` 和 `STUDIO_LIVE_TOTAL_RMB`。后者默认 0，代表关闭付费调用，是同一研究库的累计额度。另在界面确认单任务上限。费用按用量估算，以服务商账单为准。
 
-LangChain 的 Demo 通常是单路检索 + 单模型调用，能跑起来就行。ChemInvest 解决了真实投研场景的问题：多路检索并行 + 精排去冗、模型挂了自动降级、SQL 安全校验、Workflow 执行追踪。这不是一个 API 调用的玩具，是一套完整的 Agent 工程实践。
+当前 Studio 任务队列采用单进程执行。会话标识不能替代多用户认证。请在受控环境运行，已发出的模型请求可能在取消后仍产生费用。
 
-</details>
+## 开发进展
 
-<details>
-<summary><b>Q: 为什么用 Go 做工具调度层？</b></summary>
+| 阶段 | 主要进展 |
+| --- | --- |
+| M1–M5 | 文档入库、金融表格恢复、混合检索和披露版本处理 |
+| M6 | 主动调查、财务工具、证据与结论验证 |
+| M7 | 企业研究记忆、对象轨迹、事件分析、季度财务状态 |
+| M8.1–M8.5 | 企业研究工作台、行业覆盖、真实模型任务和费用控制 |
+| M8.6–M8.7 | 财报及事件点评、研究底稿、图文研报和 PDF 打印首版 |
 
-Python 适合 LLM 调用和 Agent 编排，但工具调用场景（Text-to-SQL 执行、量化计算）对并发和延迟有更高要求。Go Sidecar 通过 gRPC 提供高性能工具服务，Schema 自动发现 + 并发调用，实测延迟比纯 Python 降低 45%。
+后续重点为人工复核与版本管理、化工原料及产品价差、供需研究和可解释的盈利情景分析。
 
-</details>
+## 数据与隐私
 
-<details>
-<summary><b>Q: 只能用于化工行业吗？</b></summary>
+不要提交密钥、财报原件、MinerU 解析资产、数据库、模型权重、研究会话或运行日志。请自行准备有权使用的材料。启用外部模型前，确认研究目标、计算结果和相关证据片段可发送给服务商。
 
-核心架构（Multi-Agent、Workflow、RAG、Text-to-SQL）是行业无关的。Prompt 模板在 `configs/prompts/` 下按场景组织，股票池在 `app/config/stock_pool.py` 中配置。换成其他行业只需替换 Prompt 模板和数据源即可。
-
-</details>
-
-<details>
-<summary><b>Q: Text-to-SQL 准确率怎么样？</b></summary>
-
-在化工行业财报数据库（约 10 张表）上，自研的 Schema Linking + Guard 校验管线准确率达到 85%+。Schema Linking 负责别名消歧和字段匹配，Guard 做 SQL 安全拦截（禁止 DROP/DELETE/UPDATE），最后 LLM 把查询结果翻译成自然语言。
-
-</details>
-
-<details>
-<summary><b>Q: 为什么不用 LangGraph 的 Checkpoint 而自己实现 Workflow？</b></summary>
-
-LangGraph 的 Checkpoint 适合对话状态管理，但投研场景的 Workflow 需要 YAML 声明式编排、依赖 DAG 解析、多 Executor 并发、SSE 实时推送每步状态。自研的 Workflow 框架天然支持这些需求，且不依赖特定框架的版本变更。
-
-</details>
-
----
-
-## 🤝 贡献
-
-ChemInvest AI Copilot 在持续迭代中，欢迎提 Issue 和 PR。
-
----
-
-## 📝 License
-
-本项目采用 [MIT License](LICENSE)。
-
----
-
-<p align="center">
-  <b>如果这个项目对你有帮助，请给一个 ⭐ Star 支持一下</b><br>
-  <a href="https://github.com/isthar5/ai_invest_agent">github.com/isthar5/ai_invest_agent</a>
-</p>
+本项目用于研究与技术探索。自动生成内容需要人工复核，不构成投资建议、信用评级或交易指令。

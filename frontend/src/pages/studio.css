@@ -1,0 +1,357 @@
+.studio {
+  height: 100%;
+  overflow: auto;
+  background: #f3f6f7;
+  color: #18333f;
+  font:
+    14px/1.65 Inter,
+    "Microsoft YaHei",
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.studio header,
+.studio .head,
+.studio nav,
+.studio .actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.studio header {
+  background: #102f37;
+  color: white;
+  height: 60px;
+  padding: 0 3%;
+  gap: 30px;
+}
+.studio header a:first-child {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+.studio header a:last-child {
+  margin-left: auto;
+  color: #b9d9d5;
+}
+.studio .layout {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  max-width: 1640px;
+  margin: auto;
+  min-height: calc(100% - 60px);
+}
+.studio aside {
+  padding: 30px 16px;
+  background: #fff;
+  border-right: 1px solid #dee7ea;
+}
+.studio button,
+.studio select,
+.studio input,
+.studio textarea,
+.studio .primary {
+  padding: 8px 13px;
+  border-radius: 7px;
+  border: 1px solid #dbe4e6;
+  background: white;
+  cursor: pointer;
+}
+.studio input,
+.studio textarea {
+  width: 100%;
+  margin: 14px 0;
+  cursor: text;
+}
+.studio button:hover,
+.studio .on {
+  background: #e3f4ef;
+  color: #036559;
+}
+.studio aside button,
+.studio .line,
+.studio .reader > div button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid #eaf0f2;
+  padding: 15px 8px;
+}
+.studio aside button small,
+.studio h3 small,
+.studio strong {
+  float: right;
+}
+.studio .primary {
+  background: #07796c;
+  color: white;
+  border: none;
+  display: inline-block;
+}
+.studio main {
+  padding: 24px 3%;
+  min-width: 0;
+}
+.studio .head > div {
+  margin-right: auto;
+}
+.studio h1 {
+  font-size: 26px;
+  font-weight: bold;
+}
+.studio h2 {
+  font-size: 20px;
+  font-weight: bold;
+  margin: 22px 0 12px;
+}
+.studio h3 {
+  font-size: 16px;
+  font-weight: bold;
+  margin-bottom: 12px;
+}
+.studio small,
+.studio section > p,
+.studio aside p,
+.studio .panel p {
+  font-size: 13px;
+  color: #607681;
+  font-weight: 400;
+}
+.studio p {
+  margin: 14px 0;
+}
+.studio nav {
+  border-bottom: 1px solid #d8e2e4;
+  margin: 16px 0;
+}
+.studio nav button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 10px;
+}
+.studio nav button.on {
+  border-bottom: 3px solid #08796d;
+  color: #08796d;
+  font-weight: bold;
+}
+.studio .metrics,
+.studio .charts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.studio .charts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 16px 0;
+}
+.studio article,
+.studio .metrics button {
+  background: white;
+  border: 1px solid #dee7ea;
+  border-radius: 12px;
+  padding: 18px 22px;
+  text-align: left;
+}
+.studio .metrics button:hover {
+  border-color: #007d71;
+}
+.studio article + article {
+  margin-top: 14px;
+}
+.studio .charts article {
+  margin: 0;
+}
+.studio .metrics b {
+  display: block;
+  font-size: 26px;
+  margin: 3px 0;
+  font-weight: 600;
+}
+.studio .metrics button > small:last-child {
+  color: #08796d;
+}
+.studio .reader {
+  display: grid;
+  grid-template-columns: 195px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.studio .reader > div {
+  position: sticky;
+  top: 12px;
+  max-height: 92vh;
+  overflow: auto;
+}
+.studio .markdown {
+  line-height: 1.95;
+  font-size: 15px;
+  padding: 4%;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.studio .markdown strong {
+  float: none;
+}
+.studio table {
+  font-size: 14px;
+  width: 100%;
+  margin: 14px 0;
+}
+.studio td,
+.studio th {
+  padding: 7px;
+  border-bottom: 1px solid #e3eaed;
+}
+.studio th {
+  background: #e9f1f2;
+}
+.studio .cite {
+  background: #e0f4ef;
+  border: none;
+  padding: 1px 7px;
+  font-size: 12px;
+  color: #026b60;
+  margin: 2px;
+}
+.studio .editor {
+  height: 65vh;
+  font: 15px/1.8 monospace;
+}
+.studio .veil {
+  position: fixed;
+  inset: 0;
+  background: #152c3e55;
+  z-index: 30;
+}
+.studio .panel {
+  background: white;
+  margin-left: auto;
+  width: min(580px, 100%);
+  height: 100%;
+  overflow: auto;
+  padding: 32px;
+}
+.studio pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f4f7f7;
+  padding: 16px;
+  margin-top: 14px;
+  font: 14px/1.8 inherit;
+}
+.studio details {
+  padding: 10px;
+  border-bottom: 1px solid #edf2f4;
+  cursor: pointer;
+}
+.studio .paperOnly {
+  position: absolute;
+  visibility: hidden;
+  width: 800px;
+  left: -2000px;
+}
+@media (max-width: 920px) {
+  .studio .layout,
+  .studio .reader {
+    display: block;
+  }
+  .studio aside {
+    padding: 6px;
+  }
+  .studio aside input,
+  .studio aside button {
+    display: inline-block;
+    width: auto;
+  }
+  .studio aside p,
+  .studio aside > small {
+    display: none;
+  }
+  .studio .metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .studio .charts {
+    grid-template-columns: 1fr;
+  }
+  .studio .reader > div {
+    position: static;
+    max-height: 140px;
+  }
+  .studio header span {
+    display: none;
+  }
+}
+@media print {
+  html,
+  body,
+  #root,
+  .studio {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .studio header,
+  .studio aside,
+  .studio nav,
+  .studio .actions,
+  .studio .reader > div,
+  .studio .head button,
+  .studio .veil,
+  .studio .editor {
+    display: none;
+  }
+  .studio .layout,
+  .studio .reader,
+  .studio main {
+    display: block;
+  }
+  .studio main {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+  .studio .paperOnly {
+    position: static;
+    visibility: visible;
+    width: 100%;
+    order: 2;
+  }
+  .studio .markdown {
+    overflow: visible;
+  }
+  .studio .charts {
+    grid-template-columns: 1fr 1fr;
+  }
+  .studio .charts article,
+  .studio tr {
+    break-inside: avoid;
+  }
+  .studio .metrics {
+    display: none;
+  }
+  .studio svg {
+    max-width: 100%;
+  }
+  .studio .head:after {
+    content: "合并口径 · 财报回顾";
+  }
+}
+
+.studio .check {
+  color: #4a6086;
+  background: #edf2f9;
+}
+@media print {
+  .studio .check {
+    display: none;
+  }
+  .studio .charts svg {
+    height: auto !important;
+  }
+  .studio .charts article {
+    overflow: hidden;
+  }
+}
+@media print { .markdown > details { display: none !important; } }

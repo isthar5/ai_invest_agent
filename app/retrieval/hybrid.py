@@ -104,7 +104,7 @@ def hybrid_fusion(dense_hits, sparse_hits, method="rrf", weights=(0.5, 0.5), k=6
     return sorted(scores.items(), key=lambda x: x[1]["score"], reverse=True)
 
 
-async def hybrid_search(query, limit=20, method="rrf", weights=None, query_filter=None):
+async def hybrid_search(query, limit=20, method="rrf", weights=None, query_filter=None, *, collection=None):
     dense_vec, sparse_vec = await embed(query)
     if dense_vec is None or sparse_vec is None:
         raise RuntimeError("Required embedding unavailable")
@@ -114,12 +114,12 @@ async def hybrid_search(query, limit=20, method="rrf", weights=None, query_filte
     async with _qdrant_sem:
         dense_resp = await asyncio.to_thread(
             client.query_points,
-            collection_name=COLLECTION_NAME,
+            collection_name=collection or COLLECTION_NAME,
             query=dense_vec,
             using="dense_vector",
             query_filter=query_filter,
             limit=limit,
-            with_payload=QDRANT_PAYLOAD_FIELDS,
+            with_payload=True if collection else QDRANT_PAYLOAD_FIELDS,
             timeout=QDRANT_TIMEOUT,
         )
 
@@ -127,12 +127,12 @@ async def hybrid_search(query, limit=20, method="rrf", weights=None, query_filte
     async with _qdrant_sem:
         sparse_resp = await asyncio.to_thread(
             client.query_points,
-            collection_name=COLLECTION_NAME,
+            collection_name=collection or COLLECTION_NAME,
             query=sparse_query,
             using="bm25",
             query_filter=query_filter,
             limit=limit,
-            with_payload=QDRANT_PAYLOAD_FIELDS,
+            with_payload=True if collection else QDRANT_PAYLOAD_FIELDS,
             timeout=QDRANT_TIMEOUT,
         )
     dense_hits = dense_resp.points

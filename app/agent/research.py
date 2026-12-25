@@ -24,9 +24,25 @@ from app.config.stock_pool import CHEMICAL_STOCK_POOL
 from app.retrieval.financial import companies as named_companies, requested_version
 
 
+class Expectation(BaseModel):
+    metric: str
+    year: int = Field(ge=2000, le=2099)
+    quarter: int = Field(ge=1, le=4)
+    expected: Literal["上升", "下降"]
+    hypothesis: str = Field(min_length=1, max_length=160)
+
+
 class Request(BaseModel):
+    quarter_mode: Literal["single", "ttm", "annual", "ytd"] = "single"
+    history_quarters: int = Field(default=1, ge=1, le=8)
+    expectation: Expectation | None = None
+    review_run: str | None = Field(default=None, min_length=1, max_length=128)
+    joint: bool = False
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    quarter: int | None = Field(default=None, ge=1, le=4)
+    adaptive_inquiry: bool = False
     full_report: bool = False
+    memory: bool = True
     goal: str = Field(min_length=1, max_length=600)
     companies: list[str] = Field(min_length=1, max_length=4)
     years: list[int] = Field(min_length=1, max_length=4)
@@ -60,6 +76,9 @@ def enqueue(s, tool, company, year, topic="", priority=100, issue=None):
 def initialize(session, req, collection):
     import re
 
+    from .quarterly import resolve, setup
+
+    quarter = resolve(req)
     pool = {item["name"]: item["tag"] for item in CHEMICAL_STOCK_POOL.values()}
     names = list(dict.fromkeys(req.companies))
     years = sorted(set(req.years), reverse=True)
@@ -70,7 +89,8 @@ def initialize(session, req, collection):
         or set(named_companies(req.goal)) - set(names)
         or set(map(int, re.findall(r"20\d{2}", req.goal))) - set(years)
         or not all(2000 <= y <= 2099 for y in years)
-        or re.search("母公司|季度|半年|中报|[Qq][1-4]", req.goal)
+        or "母公司" in req.goal
+        or (not quarter and re.search("季度|半年|中报|[Qq][1-4]", req.goal))
         or requested_version(req.goal) not in ("default", req.basis)
     ):
         raise ValueError("请提供一致的企业、年度和合并年报口径")
@@ -87,6 +107,8 @@ def initialize(session, req, collection):
         years=years,
         basis=req.basis,
         scope="合并",
+        memory_enabled=req.memory,
+        adaptive_inquiry=req.adaptive_inquiry,
         thresholds={
             c: {**DEFAULTS, **req.thresholds, **req.industry.get(pool[c], {})}
             for c in names
@@ -110,9 +132,17 @@ def initialize(session, req, collection):
         status="ready",
         conclusion=None,
     )
+    if quarter:
+        setup(s, quarter, enqueue, req)
+        return s
     from .research_focus import route
 
     s.update(route(s))
+    from .research_binding import targets
+
+    if metrics := targets(req.goal):
+        s["targets"] = metrics
+        s["focus"] = list(dict.fromkeys(metrics + list(s.get("focus", []))))
     if req.full_report:
         from .research_focus import NEEDS
         from .research_report import SECTIONS
@@ -171,7 +201,28 @@ class Research:
         return isinstance(self.policy, ModelPolicy)
 
     def create(self, session, req):
+        if req.review_run:
+            try:
+                previous = self.db.load(session, req.review_run)
+            except KeyError as exc:
+                raise ValueError("未找到本会话的历史假设") from exc
+            prior = previous.get("hypothesis")
+            if (
+                not prior
+                or previous["status"] != "completed"
+                or req.expectation
+                or req.companies != previous["companies"]
+                or not req.quarter
+                or (req.years[0], req.quarter)
+                <= (previous["years"][0], previous["quarter"])
+            ):
+                raise ValueError("需要同一企业、更晚季度及已完成的历史研究")
+            req = req.model_copy(
+                update={"expectation": Expectation.model_validate(prior)}
+            )
         s = initialize(session, req, self.tools.p.COLLECTION_NAME)
+        if req.review_run:
+            s["review_run"] = req.review_run
         if s["route"] == "research":
             from .research_focus import seed
 
@@ -225,6 +276,10 @@ class Research:
         return choice
 
     def finish(self, s, stop):
+        if s.get("quarter"):
+            from .quarterly import finish
+
+            return finish(self, s, stop)
         refs = {}
         if not stop and self.model_decisions():
             self.policy.steps = list(s.get("decisions", []))
@@ -239,6 +294,10 @@ class Research:
                     if str(exc).endswith("_budget")
                     else "invalid_decision"
                 )
+        if s.get("full_report") and any(
+            t["tool"] == "facts" and t["status"] != "done" for t in s["tasks"]
+        ):
+            stop = stop or "annual_facts_failed"
         s["status"] = "stopped" if stop else "completed"
         s["stop_reason"] = stop
         if stop:
@@ -376,6 +435,10 @@ class Research:
             ),
         )
 
+        if s.get("targets"):
+            from .research_binding import delivery
+
+            s["conclusion"]["bound_evidence"] = delivery(s, self.db)
         if s.get("route") == "direct":
             s["conclusion"]["inference"] = (
                 "单项年报事实查询" if facts else "未找到可核验的单项事实"
@@ -409,6 +472,12 @@ class Research:
 
     def consume(self, s, t, result):
         c, y, tool = t["company"], t["year"], t["tool"]
+        if tool == "quarter" and result.get("hypothesis"):
+            s["hypothesis"] = result["hypothesis"]
+        if tool == "detect_changes":
+            from .change_research import follow_up
+
+            follow_up(s, t, result.get("detection", {}), enqueue)
         cards = result.get("cards", [])
         if s.get("full_report"):
             shared = {}
@@ -460,6 +529,15 @@ class Research:
         s.setdefault("resolutions", []).extend(
             dict(company=c, year=y, **v) for v in result.get("resolutions", [])
         )
+        if tool == "facts" and s.get("adaptive_inquiry") and s.get("targets"):
+            from .research_binding import bind
+
+            bound = bind({"facts": cards}, s["targets"], c, y)
+            missing = [m for m, key in bound.items() if key in ("缺失", "冲突")]
+            if missing:
+                enqueue(
+                    s, "note", c, y, "合并报表核对 " + " ".join(missing), priority=101
+                )
         if tool == "reports":
             t["source"] = result["report"]
         if tool == "reports" and not result["report"]:
@@ -552,7 +630,7 @@ class Research:
                 not reason
                 and not task
                 and self.model_decisions()
-                and s.get("route") != "direct"
+                and s.get("route") not in ("direct", "quarter")
                 and len(s.get("decisions", [])) < (1 if s.get("needs") else 2)
                 and s["index"]
                 and len(s["calls"]) < limit["calls"]

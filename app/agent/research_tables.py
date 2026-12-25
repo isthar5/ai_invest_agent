@@ -6,6 +6,25 @@ from .research_scan import REV, COST, CASH
 
 
 def reconcile(card, bank):
+    if not card.get("header_parent_id"):
+        return _reconcile(card, bank)
+    if card.get("header_parent_id"):
+        from app.retrieval.table_evidence import continuation
+
+        parent = bank.get(card["header_parent_id"])
+        if not parent or parent.get("evidence_id") != card["header_parent_id"]:
+            return None
+        card = continuation(parent, card)
+        if not card or card["scope"] != "合并" or card["unit"] != "元":
+            return None
+        card = dict(card, content="单位：元\n" + card["content"])
+        result = _reconcile(card, bank)
+        if result:
+            result["header_evidence"] = parent["evidence_id"]
+        return result
+
+
+def _reconcile(card, bank):
     text = card.get("content") or ""
     if not re.search(r"单位[：:]\s*元", text) or "母公司" in text:
         return None

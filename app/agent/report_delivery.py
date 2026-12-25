@@ -121,7 +121,7 @@ def workspace(state, reader):
     if rows != {k for k, c in cards.items() if c["kind"] in ("计算", "报表")}:
         errors.append("表格索引不完整")
     sections = report["model_sections"]
-    remaining = set(report["quality"]["remaining"])
+    remaining = set(map(int, report["quality"]["remaining"]))
     effective = [{} if i in remaining else r for i, r in enumerate(sections, 1)]
     if render_report(state, cards, effective) != md:
         errors.append("交付文本、引文或页码与定稿不符")

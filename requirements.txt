@@ -18,3 +18,5 @@ SQLAlchemy>=2.0,<2.1
 sqlglot>=26,<30
 uvicorn>=0.34,<1
 pytest>=8,<9
+lap==0.5.12
+rapidfuzz==3.14.3

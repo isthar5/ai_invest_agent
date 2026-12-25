@@ -195,37 +195,163 @@ def verified(rows, company, year, basis, *, single=None):
             if not amount.is_finite():
                 raise InvalidEvidence(metric)
             cards.append(
-                dict(
-                    evidence_id=f"{row.id}:{year}:{role}:{fact['column']}",
-                    point_id=str(row.id),
-                    raw_fact=fact,
-                    **({"incomparable": True} if blocked else {}),
-                    evidence_type="fact",
-                    role=role,
-                    metric=metric,
-                    company=company,
-                    report_year=report,
-                    study_year=year,
-                    scope="合并",
-                    period=fact["period"],
-                    **({"comparison_sources": bridge} if linked else {}),
-                    disclosure_version=(
-                        "比较栏（收入及归母净利润核对调整后口径）"
-                        if linked
-                        else fact.get("variant")
-                    )
-                    or ("原始披露" if report == when else "比较栏"),
-                    disclosed_at=data.get("publish_date"),
-                    source=data["source"],
-                    section=data["section"],
-                    page_num=data.get("page_num"),
-                    value=fact["value"],
-                    unit=fact["unit"],
-                    yuan=str(amount),
-                    verification_status="exact",
+                fact_card(
+                    row,
+                    fact,
+                    role,
+                    metric,
+                    company,
+                    year,
+                    amount,
+                    comparison_sources=bridge if linked else None,
+                    version="比较栏（收入及归母净利润核对调整后口径）"
+                    if linked
+                    else None,
+                    incomparable=blocked,
                 )
             )
     return dict(cards=cards, gaps=gaps, conflicts=conflicts, resolutions=resolutions)
+
+
+def fact_card(
+    row,
+    fact,
+    role,
+    metric,
+    company,
+    year,
+    amount,
+    *,
+    comparison_sources=None,
+    version=None,
+    incomparable=False,
+):
+    """One verified consolidated cell; comparison metadata rides on the same card."""
+    data = row.payload
+    own = data["year"] == (year if role == "current" else year - 1)
+    return dict(
+        evidence_id=f"{row.id}:{year}:{role}:{fact['column']}",
+        point_id=str(row.id),
+        raw_fact=fact,
+        **({"incomparable": True} if incomparable else {}),
+        evidence_type="fact",
+        role=role,
+        metric=metric,
+        company=company,
+        report_year=data["year"],
+        study_year=year,
+        scope="合并",
+        period=fact["period"],
+        **(
+            {"comparison_sources": list(comparison_sources)}
+            if comparison_sources
+            else {}
+        ),
+        disclosure_version=version
+        or fact.get("variant")
+        or ("原始披露" if own else "比较栏"),
+        disclosed_at=data.get("publish_date"),
+        source=data["source"],
+        section=data["section"],
+        page_num=data.get("page_num"),
+        value=fact["value"],
+        unit=fact["unit"],
+        yuan=str(amount),
+        verification_status="exact",
+    )
+
+
+STATEMENTS = ("合并资产负债表", "合并利润表", "合并现金流量表")
+BALANCE = ("资产总计", "负债合计", "所有者权益合计")
+REPORT_LEVEL = "报表级追溯调整说明"
+
+
+def link_statements(rows, company, year, result, note, reason):
+    """Accept a restated comparative only when its own statement proves the restatement.
+
+    A report that restates comparatives for a disclosed reason restates the affected
+    statements as a whole, so a line is accepted when another line of the same statement
+    already reconciles (adjusted cell equals the earlier report's original) or when the
+    restated balance sheet balances. Keep the audited comparative figure.
+    Verify why it differs from the earlier report. Keep other conflicts.
+    """
+    if not reason or not result["resolutions"]:
+        return []
+    section_of = {str(r.id): r.payload.get("section") or "" for r in rows[year]}
+    proven = set()
+    for v in result["resolutions"]:
+        for key in [*v["sources"], *v.get("comparison_sources", [])]:
+            if section_of.get(key) in STATEMENTS:
+                proven.add(section_of[key])
+    totals = [{}, {}]
+    for c in result["cards"]:
+        if c.get("role") == "prior" and c.get("metric") in BALANCE and c.get("yuan"):
+            totals[0][c["metric"]] = Decimal(c["yuan"])
+    for v in result["conflicts"]:
+        if v["metric"] in BALANCE:
+            for side, fact in enumerate(v["values"]):
+                if fact.get("unit") in SCALE:
+                    totals[side][v["metric"]] = (
+                        Decimal(fact["value"]) * SCALE[fact["unit"]]
+                    )
+    if all(
+        all(m in t for m in BALANCE) and t[BALANCE[0]] == t[BALANCE[1]] + t[BALANCE[2]]
+        for t in totals
+    ):
+        proven.add("合并资产负债表")
+    kept, linked = [], []
+    for v in result["conflicts"]:
+        key = v["sources"][0]
+        statement = section_of.get(key)
+        old = next(
+            (r for r in rows.get(year - 1, []) if str(r.id) == v["sources"][1]), None
+        )
+        fact, before = v["values"]
+        if (
+            statement not in proven
+            or old is None
+            or v["period"] not in (f"{year - 1}年", f"{year - 1}年末")
+            or fact.get("unit") not in SCALE
+            or before.get("unit") not in SCALE
+        ):
+            kept.append(v)
+            continue
+        row = next(r for r in rows[year] if str(r.id) == key)
+        card = fact_card(
+            row,
+            fact,
+            "prior",
+            v["metric"],
+            company,
+            year,
+            Decimal(fact["value"]) * SCALE[fact["unit"]],
+            comparison_sources=[key, str(old.id), str(note.id)],
+            version=f"比较栏（追溯调整：{reason}）",
+        )
+        card["restated"] = dict(
+            value=before["value"],
+            unit=before["unit"],
+            yuan=str(Decimal(before["value"]) * SCALE[before["unit"]]),
+            source=old.payload.get("source"),
+            page_num=old.payload.get("page_num"),
+        )
+        result["cards"].append(card)
+        result["resolutions"].append(
+            dict(
+                metric=v["metric"],
+                period=v["period"],
+                sources=[key, str(old.id), str(note.id)],
+                reports=v["reports"],
+                before=before,
+                original=before,
+                after=fact,
+                reason=reason,
+                method=REPORT_LEVEL,
+            )
+        )
+        linked.append(v)
+    result["conflicts"] = kept
+    return linked
 
 
 def note_section(section):
@@ -464,8 +590,11 @@ def income_note(p, t, facts):
 class FinanceTools:
     def __init__(self, journal, pipeline):
         self.db, self.p = journal, pipeline
+        from .quarterly import quarter_tool
         self.registry = {
+            'quarter':quarter_tool,
             "reports": self.reports,
+            "detect_changes": self.detect_changes,
             "facts": self.facts,
             "compare": self.compare,
             "scan": self.analyze,
@@ -520,6 +649,28 @@ class FinanceTools:
             and m["evidence_type"] == "fact"
         ]
 
+    async def detect_changes(self, s, t):
+        from datetime import date
+        from app.agent.financial_series import fact_observation
+        from app.agent.temporal_detection import DetectionConfig, run_detection
+        from fastapi.encoders import jsonable_encoder
+
+        observations = []
+        for card in self.cards(s, t):
+            if card.get("metric") != t.get("metric"):
+                continue
+            raw = card.get("disclosed_at") or card.get("publish_date")
+            item = fact_observation(
+                card, date.fromisoformat(str(raw)[:10]) if raw else None
+            )
+            if item:
+                observations.append(item)
+        result = run_detection(
+            observations, date.fromisoformat(t["as_of"]),
+            DetectionConfig(**t.get("detection", {})), t.get("data_version"),
+        )
+        return {"cards": [], "detection": jsonable_encoder(result)}
+
     async def reports(self, s, t):
         company, year = t["company"], t["year"]
         condition = models.Filter(
@@ -568,8 +719,8 @@ class FinanceTools:
             result["audit"] = audit
         if (
             not single
-            and result["resolutions"]
-            and len(s["companies"]) > 1
+            and s["basis"] == "comparable"
+            and (result["resolutions"] or result["conflicts"])
             and hasattr(self.p, "restatement_source")
         ):
             from app.retrieval.evidence import build_evidence_cards
@@ -577,14 +728,17 @@ class FinanceTools:
             note = await asyncio.to_thread(
                 self.p.restatement_source, company, year, [str(year - 1)]
             )
-            if note:
-                reason = build_evidence_cards([], [note])[0].to_dict()
-                if (
-                    reason.get("adjustment_reason")
-                    and reason.get("scope") != "母公司"
-                    and "母公司" not in (reason.get("section") or "")
-                    and reason.get("source") in {c["source"] for c in result["cards"]}
-                ):
+            reason = build_evidence_cards([], [note])[0].to_dict() if note else {}
+            if (
+                reason.get("adjustment_reason")
+                and reason.get("scope") != "母公司"
+                and "母公司" not in (reason.get("section") or "")
+                and reason.get("source") in {c["source"] for c in result["cards"]}
+            ):
+                linked = link_statements(
+                    rows, company, year, result, note, reason["adjustment_reason"]
+                )
+                if len(s["companies"]) > 1 or linked:
                     result["cards"].append(
                         dict(reason, study_year=year, point_id=str(note.id))
                     )

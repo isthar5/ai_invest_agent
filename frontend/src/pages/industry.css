@@ -1,0 +1,48 @@
+.industry main {
+  max-width: 1580px;
+  margin: auto;
+}
+.industry .metrics {
+  margin: 22px 0;
+}
+.industry nav input {
+  width: 220px;
+  margin-left: auto;
+}
+.industry article {
+  overflow: auto;
+}
+.industry table {
+  text-align: left;
+  white-space: nowrap;
+}
+.industry tbody tr {
+  cursor: pointer;
+}
+.industry tbody tr:hover {
+  background: #eff9f6;
+}
+.industry td button {
+  color: #07675f;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-weight: bold;
+}
+.industry .badge {
+  color: #05685d;
+  background: #e0f4ed;
+  padding: 4px 8px;
+  border-radius: 5px;
+}
+.industry .panel {
+  width: min(750px, 100%);
+  overflow-wrap: anywhere;
+}
+.industry .metrics .on {
+  border-color: #08796d;
+  background: #e4f5f0;
+}
+.industry .panel article {
+  background: #f1f8f7;
+}
